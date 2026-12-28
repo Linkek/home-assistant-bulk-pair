@@ -10,6 +10,12 @@ Scan a stack of Matter labels on your phone, turn on the bulbs, then start a sin
 2. Find **Bulk Pair**, choose **Install** and wait for the local build. The first install needs internet access to download the base image and packages.
 3. Choose **Start**, then **Show in sidebar**. Open Bulk Pair as an administrator. Use HTTPS for the camera, or select photos from your phone.
 
+## Pair with your phone
+
+Use the [Home Assistant Companion app](https://www.home-assistant.io/integrations/matter/) if your phone is closer to the bulbs than the server's Bluetooth adapter. Keep Bluetooth enabled and connect to your home Wi-Fi. For Thread bulbs, the phone needs the correct Thread credentials and a reachable border router.
+
+Choose **Use phone**, copy the setup number and open Matter setup. Pair one device at a time. Return to Bulk Pair to identify the new light and link the scan. See [phone pairing instructions](matter_queue/DOCS.md).
+
 ## Manage scans and devices
 
 Expand **Scanned codes** to reveal a saved setup code privately. Expand **In Home Assistant** to review Matter nodes, offline first. **Remove device** disconnects a device from this controller after confirmation. **Forget scan** deletes only the saved entry.

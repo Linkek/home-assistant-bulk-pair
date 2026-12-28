@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import json
 import os
 import re
 import secrets
@@ -166,6 +167,9 @@ class Queue:
         for field in ("vendor", "product", "attempts", "retain"):
             if field not in [r[1] for r in self.sql("PRAGMA table_info(jobs)")]:
                 self.sql(f"ALTER TABLE jobs ADD COLUMN {field} INTEGER DEFAULT 0")
+        if "phone" not in [r[1] for r in self.sql("PRAGMA table_info(jobs)")]:
+            self.sql("ALTER TABLE jobs ADD COLUMN phone TEXT")
+        self.phone_busy = False
         self.core = Core()
         self.nodes = []
         self.ble = []
@@ -254,11 +258,16 @@ class Queue:
         jobs = [
             dict(r)
             for r in self.sql(
-                "SELECT id,name,disc,status,note,node,mode,vendor,product,attempts,retain,secret IS NOT NULL AS stored FROM jobs ORDER BY id"
+                "SELECT id,name,disc,status,note,node,mode,vendor,product,attempts,retain,phone,secret IS NOT NULL AS stored FROM jobs ORDER BY id"
             )
         ]
         known = {x["node"]: x for x in self.nodes}
         for j in jobs:
+            previous = j.pop("phone")
+            if previous:
+                j["candidates"] = (
+                    self.candidates(j, json.loads(previous)) if self.online else []
+                )
             j["short"] = j["name"] == "Matter manual code"
             j["seen"] = next(
                 (x["age"] for x in near if x["live"] and self.matches(j, x)), None
@@ -383,6 +392,8 @@ class Queue:
                 "online": bool(n["available"]),
                 "name": n["attributes"].get("0/40/3") or "Matter device",
                 "vendor": n["attributes"].get("0/40/1") or "",
+                "vid": n["attributes"].get("0/40/2"),
+                "pid": n["attributes"].get("0/40/4"),
                 "version": n["attributes"].get("0/40/10") or "",
                 "bridge": bool(n.get("is_bridge")),
             }
@@ -690,9 +701,92 @@ class Queue:
         self.finished += 1
         await asyncio.sleep(0)
 
+    def candidates(self, j, previous):
+        used = {r[0] for r in self.sql("SELECT node FROM jobs WHERE node IS NOT NULL")}
+        return [
+            n["node"]
+            for n in self.nodes
+            if n["node"] not in previous
+            and n["node"] not in used
+            and (not j["vendor"] or j["vendor"] == n["vid"])
+            and (not j["product"] or j["product"] == n["pid"])
+        ]
+
+    async def phone_action(self, d):
+        i = d.get("id")
+        op = d["op"]
+        if self.running() or self.removing or self.scanning or self.phone_busy:
+            return "Wait for the current operation to finish."
+        row = self.sql(
+            "SELECT id,status,mode,phone,vendor,product FROM jobs WHERE id=? AND secret IS NOT NULL",
+            (i,),
+        ).fetchone()
+        if not row or row["mode"] != "label":
+            return "Select a saved new-device code."
+        if op == "phone_cancel" and row["status"] == "Phone":
+            self.sql(
+                "UPDATE jobs SET status='Check',phone=NULL,note='Check Home Assistant before trying again.' WHERE id=?",
+                (i,),
+            )
+            return "Phone attempt closed. Your code is still saved."
+        if not self.online:
+            return "Wait for Matter Server to reconnect."
+        self.phone_busy = True
+        try:
+            async with self.node_lock:
+                self.update_nodes(await rpc("get_nodes"))
+                if op == "phone_begin":
+                    if (
+                        row["status"] not in ("Ready", "Retry", "Check")
+                        or self.sql(
+                            "SELECT 1 FROM jobs WHERE status='Phone'"
+                        ).fetchone()
+                    ):
+                        return "Finish the current phone attempt first."
+                    self.sql(
+                        "UPDATE jobs SET status='Phone',phone=?,note='Waiting for phone pairing.' WHERE id=?",
+                        (json.dumps([n["node"] for n in self.nodes]), i),
+                    )
+                    return "Phone pairing reserved."
+                if (
+                    op == "phone_finish"
+                    and row["status"] == "Phone"
+                    and d.get("confirm") is True
+                ):
+                    for n in self.nodes:
+                        if n["token"] == d.get("token") and n[
+                            "node"
+                        ] in self.candidates(row, json.loads(row["phone"])):
+                            self.sql(
+                                "UPDATE jobs SET status='Paired',phone=NULL,note='',node=?,secret=CASE WHEN retain=1 THEN secret ELSE NULL END WHERE id=?",
+                                (n["node"], i),
+                            )
+                            return f"Scan #{i} linked to node {n['node']}."
+                return "No matching new device confirmed. Wait for Home Assistant to refresh."
+        except TRANSPORT_ERRORS:
+            return "Could not check Matter Server. Try again."
+        finally:
+            self.phone_busy = False
+
     async def action(self, d):
         op = d.get("op")
         i = d.get("id")
+        if op in ("phone_begin", "phone_cancel", "phone_finish"):
+            return await self.phone_action(d)
+        if op in (
+            "start",
+            "failed",
+            "recent",
+            "fixture",
+            "remove_node",
+            "remove",
+            "retry",
+            "retry_all",
+        ) and (
+            self.phone_busy
+            or self.sql("SELECT 1 FROM jobs WHERE status='Phone'").fetchone()
+        ):
+            return "Finish or cancel phone pairing first."
         if op == "retain" and type(i) is int and type(d.get("keep")) is bool:
             updated = self.sql(
                 "UPDATE jobs SET retain=?,secret=CASE WHEN ?=0 AND status IN ('Paired','Removed') THEN NULL ELSE secret END WHERE id=? AND mode='label' AND secret IS NOT NULL",

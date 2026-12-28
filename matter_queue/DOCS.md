@@ -1,10 +1,22 @@
 # Using Bulk Pair
 
-Start with two devices. Keep new devices close to a Bluetooth adapter or proxy used by Home Assistant. The phone reads the label. The server handles pairing.
+Choose phone pairing for a nearby device or server pairing for a batch. For server pairing, keep new devices close to a Bluetooth adapter or proxy used by Home Assistant.
+
+## Pair with your phone
+
+Use the [Home Assistant Companion app](https://www.home-assistant.io/integrations/matter/) if your phone is closer to the bulbs than the server's Bluetooth adapter. Keep Bluetooth enabled and connect to your home Wi-Fi. For Thread bulbs, the phone needs the correct Thread credentials and a reachable border router.
+
+1. Open **Bulk Pair → Phone Bluetooth**. A Bluetooth match means a recent signal fits one saved QR label by vendor, product and match ID. It cannot tell you the room. You can choose either match if both bulbs are powered. If the server cannot hear a bulb, expand **Other saved labels**.
+2. Tap **Use phone**. This reserves one scan and pauses server pairing. Tap **Copy setup number** or press and hold the number to copy it. Keep the clipboard private.
+3. Tap **Open Matter setup**. Choose the new-device option and use manual entry or **More options** to paste the number. If the link does not open the native flow, use Add Matter device in the Companion app. Clear the number from your clipboard afterward.
+4. Return to Bulk Pair and allow time for the new node to appear. Use **Identify** on supported lights to find the fixture, then choose **Link scan** for the bulb you just paired. Only newly registered nodes matching the label's available model information are offered. Check carefully if several match.
+5. If setup failed, choose **Cancel attempt**. The saved code stays in Check for review. Canceling the reservation does not unpair any device.
+
+Phone pairing runs one device at a time. The app opens Home Assistant's setup screen without putting a code in the URL. Your phone handles initial Bluetooth pairing. Nearby discovery, Watch fixture and the parallel queue still use the server. Devices already paired to another platform need a sharing code from that platform.
 
 ## Matter
 
-For new devices, configure the [Matter integration](https://www.home-assistant.io/integrations/matter/) and its official server. Enable the BLE proxy option in compatible Matter Server versions and restart Matter Server. Check that the server has the right credentials for your device. A preferred [Thread network](https://www.home-assistant.io/integrations/thread/) in Home Assistant does not necessarily mean Matter Server already has its dataset. Bulk Pair does not read or change your network passwords.
+For server pairing, configure the [Matter integration](https://www.home-assistant.io/integrations/matter/) and its official server. Enable the BLE proxy option in compatible Matter Server versions and restart Matter Server. Check that the server has the right credentials for your device. A preferred [Thread network](https://www.home-assistant.io/integrations/thread/) in Home Assistant does not necessarily mean Matter Server already has its dataset. Bulk Pair does not read or change your network passwords.
 
 While the panel is open or a batch is running, Bulk Pair checks Home Assistant's Bluetooth advertisements about every five seconds. It keeps only Matter setup data in memory and shows signal strength in dBm. A less negative value means a stronger signal at the receiver. **Find devices** also requests a snapshot from Matter Server. Bluetooth signals count as recent for 25 seconds and Matter Server results for 60 seconds. Earlier sightings can appear for up to 15 minutes. A signal can disappear sooner if the scanner drops it.
 

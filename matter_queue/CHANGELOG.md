@@ -1,3 +1,8 @@
+# 1.5.0
+
+- Show matching scans first and hand off one setup number at a time to the Companion app through manual entry.
+- Reserve the scan across restarts and confirm the newly added device after identification.
+
 # 1.4.0
 
 - Review scans and reveal one setup code for 30 seconds. Optionally keep an encrypted label after pairing.

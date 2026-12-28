@@ -383,6 +383,78 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(q.reveal(1))
                 self.assertIn("Saved", q.add(label(3840)))
 
+    async def test_phone(self):
+        with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
+            q = app.Queue(Path(d))
+            stack.callback(q.db.close)
+            q.online = True
+            q.add(label(201))
+            q.sql("UPDATE jobs SET status='Check'")
+            q.add(label(202))
+            node = {
+                "node_id": 1,
+                "available": True,
+                "attributes": {"0/40/2": 4476, "0/40/4": 36866},
+            }
+            nodes = [node]
+
+            async def rpc(cmd=None, **args):
+                self.assertEqual(cmd, "get_nodes")
+                return nodes
+
+            with patch.object(app, "rpc", rpc):
+                self.assertIn(
+                    "reserved", await q.action({"op": "phone_begin", "id": 1})
+                )
+                self.assertIn("Finish", await q.action({"op": "start"}))
+                self.assertIn("Finish", await q.action({"op": "phone_begin", "id": 2}))
+                self.assertNotIn(label(201), json.dumps(q.state()))
+                q.db.close()
+                q = app.Queue(Path(d))
+                stack.callback(q.db.close)
+                q.online = True
+                nodes.extend(
+                    [
+                        {
+                            **node,
+                            "node_id": 2,
+                            "attributes": {"0/40/2": 4476, "0/40/4": 44},
+                        },
+                        {**node, "node_id": 3},
+                    ]
+                )
+                q.update_nodes(nodes)
+                self.assertEqual(q.state()["jobs"][0]["candidates"], [3])
+                for n in nodes[:2]:
+                    self.assertIn(
+                        "No matching",
+                        await q.action(
+                            {
+                                "op": "phone_finish",
+                                "id": 1,
+                                "token": q.node_token(n),
+                                "confirm": True,
+                            }
+                        ),
+                    )
+                self.assertIn(
+                    "linked",
+                    await q.action(
+                        {
+                            "op": "phone_finish",
+                            "id": 1,
+                            "token": q.node_token(nodes[2]),
+                            "confirm": True,
+                        }
+                    ),
+                )
+                self.assertFalse(q.reveal(1))
+                self.assertEqual(q.state()["jobs"][0]["node"], 3)
+                await q.action({"op": "phone_begin", "id": 2})
+                await q.action({"op": "phone_cancel", "id": 2})
+                self.assertEqual(q.state()["jobs"][1]["status"], "Check")
+                self.assertTrue(q.reveal(2))
+
     async def test_mobile(self):
         with tempfile.TemporaryDirectory() as d:
             img = Path(d) / "label.png"
@@ -473,6 +545,31 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(
                             "Possible match", await page.locator("#nearby").inner_text()
                         )
+                        await page.locator("#phoneList button").click()
+                        await page.locator("#nativePair").wait_for()
+                        self.assertEqual(
+                            await page.locator("#nativePair").get_attribute("href"),
+                            "/config/matter/add",
+                        )
+                        self.assertEqual(
+                            await page.locator("#nativePair").get_attribute("target"),
+                            "_top",
+                        )
+                        self.assertEqual(
+                            await page.locator("#number").inner_text(),
+                            app.decode(label(201), numeric=True),
+                        )
+                        await page.evaluate(
+                            "()=>{ navigator.clipboard.writeText=async text=>{window.testCopied=text.length} }"
+                        )
+                        await page.locator("#copyNumber").click()
+                        self.assertEqual(await page.evaluate("window.testCopied"), 11)
+                        await page.locator("#hideCode").click()
+                        self.assertTrue(await page.locator("#batch").is_disabled())
+                        await page.get_by_text("Cancel attempt", exact=True).click()
+                        page.once("dialog", lambda dialog: dialog.accept())
+                        await page.get_by_text("Requeue", exact=True).click()
+                        await page.get_by_text("Start pairing (1)").wait_for()
                         await page.locator("#batch").click()
                         await page.locator("#jobs").get_by_text("Node 456").wait_for()
                         # A real QR image delivered as a synthetic camera stream.

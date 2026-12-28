@@ -404,6 +404,40 @@
       #known .danger {
         font-size: 13px;
       }
+      #phone .grow {
+        min-width: 100px;
+      }
+      #phoneList {
+        max-height: 310px;
+        overflow: auto;
+      }
+      #phoneStatus,
+      #copyStatus {
+        color: var(--accent);
+        overflow-wrap: anywhere;
+      }
+      #phoneGuide a {
+        display: block;
+        color: var(--card);
+        background: var(--accent);
+        font-weight: 650;
+        text-align: center;
+        border-radius: 12px;
+        padding: 13px;
+        margin: 12px 0;
+        text-decoration: none;
+      }
+      #phoneGuide button {
+        width: 100%;
+        margin-bottom: 6px;
+      }
+      #phoneGuide small {
+        margin: 8px 0;
+      }
+      #secretBox {
+        max-height: 88vh;
+        overflow: auto;
+      }
     </style>
   </head>
   <body>
@@ -447,6 +481,21 @@
         </section>
       </div>
       <div id="matter">
+        <section id="phone">
+          <div class="head">
+            <h2>Phone Bluetooth</h2>
+            <span id="phoneCount" class="pill"></span>
+          </div>
+          <p id="phoneIntro">
+            Stand near the bulbs with the Companion app open.
+          </p>
+          <div id="phoneList"></div>
+          <details id="otherLabels">
+            <summary id="otherCount">Other saved labels</summary>
+            <div id="unseen"></div>
+          </details>
+          <p id="phoneStatus" role="status"></p>
+        </section>
         <section>
           <div class="head">
             <h2>Nearby Matter devices</h2>
@@ -489,6 +538,22 @@
               <button id="hideCode">Hide</button>
             </div>
             <code id="number"></code><code id="payload"></code>
+            <div id="phoneGuide" hidden>
+              <button id="copyNumber">Copy setup number</button>
+              <small id="copyStatus" role="status"></small>
+              <small
+                >Stand close to the bulbs. Choose New device in the Companion
+                app and select manual entry or More options. Paste the number
+                above.</small
+              >
+              <a target="_top" href="/config/matter/add" id="nativePair"
+                >Open Matter setup ↗</a
+              >
+              <small
+                >Return to Bulk Pair after setup. Tap Identify on the new light,
+                then confirm the link.</small
+              >
+            </div>
             <small
               >Keep this private. Anyone with the code may be able to pair this
               device.</small
@@ -606,8 +671,8 @@
             <summary>Which bulbs can I pair?</summary>
             <p>
               Power on unpaired bulbs within Bluetooth range of Home Assistant.
-              Your phone only scans labels. The server keeps pairing, even if
-              you close this page.
+              The server queue uses its own Bluetooth connection and keeps
+              pairing even if you close this page.
             </p>
             <p>
               For a new KAJPLATS, turn it off and on to reopen its 15-minute
@@ -707,10 +772,27 @@
       let revealSeq = 0,
         hideTimer,
         shownCode = null;
+      $("#copyNumber").onclick = async () => {
+        const generation = revealSeq;
+        const number = $("#number").textContent;
+        if (!/^(?:\d{11}|\d{21})$/.test(number)) return;
+        try {
+          await navigator.clipboard.writeText(number);
+          if (generation === revealSeq)
+            $("#copyStatus").textContent =
+              "Copied. Clear your clipboard after pairing.";
+        } catch {
+          if (generation === revealSeq)
+            $("#copyStatus").textContent =
+              "Press and hold the number above to copy it.";
+        }
+      };
       function hideCode() {
         revealSeq++;
         clearTimeout(hideTimer);
         shownCode = null;
+        $("#phoneGuide").hidden = true;
+        $("#copyStatus").textContent = "";
         $("#number").textContent =
           $("#payload").textContent =
           $("#keepStatus").textContent =
@@ -723,7 +805,7 @@
         if (document.hidden) hideCode();
       });
       window.addEventListener("pagehide", hideCode);
-      async function revealCode(j) {
+      async function revealCode(j, phone = false) {
         hideCode();
         const generation = revealSeq;
         shownCode = j.id;
@@ -744,7 +826,8 @@
           if (!r.ok || !data.number) throw Error();
           $("#number").textContent = data.number;
           $("#payload").textContent =
-            data.code === data.number ? "" : data.code;
+            phone || data.code === data.number ? "" : data.code;
+          $("#phoneGuide").hidden = !phone;
           $("#keepWrap").hidden = j.mode !== "label";
           $("#keep").checked = !!j.retain;
           $("#keep").disabled = false;
@@ -834,11 +917,152 @@
         busy = false,
         seq = 0,
         shown = 0;
+      async function phoneAction(op, j, extra = {}) {
+        const result = await api(op, { id: j.id, ...extra });
+        $("#phoneStatus").textContent =
+          result || "Check the connection to Home Assistant.";
+        if (op === "phone_begin" && result === "Phone pairing reserved.")
+          await revealCode(j, true);
+      }
+      function drawPhone(d, current) {
+        const list = $("#phoneList"),
+          unseen = $("#unseen");
+        list.replaceChildren();
+        unseen.replaceChildren();
+        $("#otherLabels").hidden = true;
+        const candidates = d.jobs.filter(
+          (j) =>
+            j.stored &&
+            j.mode === "label" &&
+            ["Ready", "Retry", "Check"].includes(j.status),
+        );
+        if (current) {
+          $("#phoneCount").textContent = "Scan #" + current.id;
+          $("#phoneIntro").textContent =
+            "Server queue paused. Finish setup on your phone, then check the new device here.";
+          for (const id of current.candidates || []) {
+            const node = d.nodes.find((n) => n.node === id);
+            if (!node) continue;
+            const r = elem("div", "", "row"),
+              light = d.bulbs.find((b) => b.node === id);
+            r.append(elem("div", node.name + " · Node " + id, "grow"));
+            if (light)
+              r.append(
+                btn(
+                  "Identify",
+                  async () => {
+                    $("#phoneStatus").textContent = await api("identify", {
+                      id,
+                      ep: light.ep,
+                    });
+                  },
+                  !node.online,
+                ),
+              );
+            r.append(
+              btn(
+                "Link scan",
+                () => {
+                  if (
+                    confirm(
+                      "Confirm that node " +
+                        id +
+                        " is the device you added using scan #" +
+                        current.id +
+                        "? This marks the scan as paired.",
+                    )
+                  )
+                    phoneAction("phone_finish", current, {
+                      token: node.token,
+                      confirm: true,
+                    });
+                },
+                !d.online,
+                "primary",
+              ),
+            );
+            list.append(r);
+          }
+          if (!current.candidates?.length)
+            list.append(
+              elem(
+                "small",
+                "Waiting for a new matching device. This page checks automatically.",
+              ),
+            );
+          const actions = elem("div", "", "actions");
+          actions.append(
+            btn(
+              "Show code & setup",
+              () => revealCode(current, true),
+              false,
+              "primary",
+            ),
+            btn("Cancel attempt", () => phoneAction("phone_cancel", current)),
+          );
+          list.append(actions);
+          return;
+        }
+        let count = 0;
+        for (const j of candidates) {
+          const exact =
+            !j.short &&
+            d.nearby.some(
+              (x) =>
+                x.live &&
+                x.source === "Bluetooth" &&
+                x.jobs.length === 1 &&
+                x.jobs[0] === j.id &&
+                x.vendor === j.vendor &&
+                x.product === j.product,
+            );
+          const r = elem("div", "", "row"),
+            text = elem("div", "#" + j.id + " · " + j.name, "grow");
+          text.append(
+            elem(
+              "small",
+              exact
+                ? "Bluetooth match · " + j.seen + "s ago"
+                : j.short
+                  ? "Short code · Verify label"
+                  : j.seen != null
+                    ? "Possible match · Verify label"
+                    : "No recent match",
+            ),
+          );
+          r.append(
+            text,
+            btn(
+              "Use phone",
+              () => phoneAction("phone_begin", j),
+              d.running || d.scanning || !d.online || d.removing,
+              "primary",
+            ),
+          );
+          if (exact) {
+            count++;
+            list.append(r);
+          } else unseen.append(r);
+        }
+        $("#phoneCount").textContent = count + " matched";
+        $("#phoneIntro").textContent = d.running
+          ? "Stop the server batch before using your phone."
+          : count
+            ? "Pick any matching scan. You can identify the bulb after pairing."
+            : candidates.length
+              ? "Your phone may reach bulbs the server cannot see. Choose a saved label below."
+              : "Scan a new label below to pair it in the Companion app.";
+        $("#otherLabels").hidden = !unseen.childElementCount;
+        $("#otherCount").textContent =
+          "Other saved labels (" + unseen.childElementCount + ")";
+      }
       function render(d) {
         let snap = JSON.stringify({ ...d, message: "" });
         if (snap === last) return;
         last = snap;
         const z = d.core;
+        const phoneJob = d.jobs.find((j) => j.status === "Phone");
+        drawPhone(d, phoneJob);
         $("#zstatus").textContent = z.seconds
           ? "Joining requested · " + z.seconds + " s remaining"
           : z.zha
@@ -972,7 +1196,11 @@
                   btn(
                     "Remove device",
                     () => removeDevice(x, label),
-                    !d.online || d.running || d.scanning || d.removing,
+                    !d.online ||
+                      d.running ||
+                      d.scanning ||
+                      d.removing ||
+                      !!phoneJob,
                     "danger",
                   ),
                 );
@@ -1123,6 +1351,14 @@
             " tried. You can close this page.";
           if (!d.stopping) a.textContent = "Stop watching";
         }
+        if (phoneJob) {
+          for (const id of ["#batch", "#fixture", "#recent", "#again"])
+            $(id).disabled = true;
+          $("#reason").textContent =
+            "Finish or cancel scan #" +
+            phoneJob.id +
+            " in Phone Bluetooth above.";
+        }
         $("#meter").hidden = !d.running;
         let list = $("#jobs");
         list.replaceChildren();
@@ -1175,7 +1411,7 @@
             description,
             elem("span", j.status, "pill" + (j.note ? " warn" : "")),
           );
-          if (!d.running) {
+          if (!d.running && !phoneJob) {
             if (
               ["Retry", "Check"].includes(j.status) ||
               (j.status === "Removed" && j.stored)
