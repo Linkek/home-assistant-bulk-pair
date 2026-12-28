@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>Bulk Pair</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: #163439;
+        background: #f2f6f5;
+        font:
+          15px/1.45 system-ui,
+          sans-serif;
+        --card: white;
+        --sub: #51696e;
+        --accent: #00695c;
+        --soft: #dcf4e9;
+        --line: #dce7e4;
+      }
+      main {
+        width: min(100%, 680px);
+        margin: auto;
+        padding: 20px 16px 70px;
+      }
+      header,
+      .row,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        justify-content: space-between;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 26px;
+        letter-spacing: -1px;
+      }
+      h2 {
+        font-size: 18px;
+        letter-spacing: -0.4px;
+      }
+      small,
+      p,
+      summary {
+        color: var(--sub);
+        font-size: 14px;
+      }
+      small {
+        display: block;
+      }
+      button,
+      .pick {
+        border: 0;
+        cursor: pointer;
+        background: var(--soft);
+        color: var(--accent);
+        border-radius: 13px;
+        font: inherit;
+        font-weight: 650;
+        padding: 11px 15px;
+        min-height: 44px;
+        text-align: center;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button:active,
+      .pick:active {
+        transform: scale(0.97);
+      }
+      button.primary {
+        color: white;
+        background: #00695c;
+      }
+      button.danger {
+        background: transparent;
+        color: #c04c41;
+        padding: 10px;
+      }
+      section {
+        border: 1px solid var(--line);
+        border-radius: 21px;
+        padding: 17px;
+        background: var(--card);
+        margin-top: 16px;
+      }
+      .camera {
+        position: relative;
+        background: radial-gradient(ellipse at center, #1c5255, #0b272e);
+        border-radius: 16px;
+        overflow: hidden;
+        height: clamp(182px, 29vh, 300px);
+        display: grid;
+        place-items: center;
+        color: #fff;
+        text-align: center;
+      }
+      .camera svg {
+        height: 65px;
+        color: #99eacc;
+      }
+      .camera p {
+        color: #cee9e4;
+        padding: 6px 12px;
+      }
+      video {
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        inset: 0;
+      }
+      .guide {
+        position: absolute;
+        inset: 12% 0;
+        margin: auto;
+        aspect-ratio: 1;
+        border: 2px solid #96ffda;
+        border-radius: 20px;
+        box-shadow: 0 0 0 500px #001c2444;
+        pointer-events: none;
+      }
+      .actions {
+        margin-top: 13px;
+        flex-wrap: wrap;
+      }
+      .actions > * {
+        flex: 1;
+      }
+      .row {
+        flex-wrap: wrap;
+        padding: 12px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .row:last-child {
+        border: 0;
+      }
+      .grow {
+        flex: 1;
+        min-width: 132px;
+        overflow-wrap: anywhere;
+      }
+      .head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+      .pill {
+        font-size: 12px;
+        border-radius: 30px;
+        background: var(--soft);
+        color: var(--accent);
+        font-weight: 700;
+        padding: 5px 10px;
+      }
+      .warn {
+        color: #975013;
+        background: #ffedd5;
+      }
+      #message {
+        font-weight: 600;
+        min-height: 22px;
+        margin-top: 10px;
+        overflow-wrap: anywhere;
+      }
+      #hint {
+        margin-top: 7px;
+      }
+      summary {
+        cursor: pointer;
+        padding: 12px 0;
+      }
+      details p {
+        margin-bottom: 8px;
+      }
+      #batch {
+        width: 100%;
+        margin-top: 12px;
+      }
+      #file {
+        position: absolute;
+        opacity: 0;
+        width: 1px;
+        height: 1px;
+      }
+      .pick:focus-within {
+        outline: 2px solid currentColor;
+      }
+      .empty {
+        padding: 18px 0 4px;
+      }
+      input[type="text"] {
+        min-width: 0;
+        width: 100%;
+        font: inherit;
+        padding: 12px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: inherit;
+        border-radius: 12px;
+      }
+      #photo {
+        display: none;
+      }
+      #meter {
+        width: 100%;
+        accent-color: var(--accent);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #0d191e;
+          color: #eef8f7;
+          --card: #17282e;
+          --line: #294148;
+          --sub: #b1c6c8;
+          --accent: #92e8cb;
+          --soft: #1d443f;
+        }
+        button.primary {
+          background: #087667;
+        }
+        button.danger {
+          color: #ffaaa0;
+        }
+      }
+      .tabs {
+        display: flex;
+        gap: 4px;
+        padding: 4px;
+        background: var(--soft);
+        border-radius: 16px;
+        margin-top: 16px;
+      }
+      .tabs button {
+        flex: 1;
+        padding: 10px 6px;
+        font-size: 14px;
+      }
+      #modes {
+        margin: 0;
+      }
+      #guide,
+      #zstatus,
+      #found,
+      #discovery,
+      #zmsg {
+        margin: 10px 0;
+      }
+      textarea {
+        width: 100%;
+        border-radius: 12px;
+        padding: 10px;
+        color: inherit;
+        background: var(--card);
+        border: 1px solid var(--line);
+        font-size: 16px;
+      }
+      a {
+        color: var(--accent);
+        font-weight: bold;
+      }
+      #again {
+        width: 100%;
+        margin-top: 10px;
+      }
+      .head button {
+        font-size: 14px;
+      }
+      .head h2 {
+        flex: 1;
+      }
+      #joined {
+        margin-top: 8px;
+      }
+      #nearby {
+        max-height: 200px;
+        overflow: auto;
+      }
+      #jobs {
+        max-height: 48vh;
+        overflow: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Bulk Pair</h1>
+        <span id="health" class="pill">Connecting</span>
+      </header>
+      <p id="hint">Add devices in batches. Pick a pairing method.</p>
+      <nav class="tabs">
+        <button class="primary" data-tab="matter">Matter</button
+        ><button data-tab="zigbee">Zigbee</button
+        ><button data-tab="other">Discovered</button>
+      </nav>
+      <div id="zigbee" hidden>
+        <section>
+          <h2>Zigbee joining</h2>
+          <p id="zstatus">Checking ZHA…</p>
+          <p>
+            Open a two-minute window, then put each new device in pairing mode.
+            Anyone nearby can attempt to join during this time.
+          </p>
+          <div class="actions">
+            <button id="join" disabled class="primary">
+              Open for 2 minutes</button
+            ><button id="closejoin">Close now</button>
+          </div>
+          <p id="zmsg" role="status"></p>
+          <div id="joined"></div>
+        </section>
+      </div>
+      <div id="other" hidden>
+        <section>
+          <h2>Found by Home Assistant</h2>
+          <p>
+            Bluetooth and network discoveries that need your attention. Complete
+            setup in Home Assistant when a device needs a PIN or confirmation.
+          </p>
+          <div id="found"></div>
+          <a target="_top" href="/config/integrations">Open integrations ↗</a>
+        </section>
+      </div>
+      <div id="matter">
+        <section>
+          <div class="head">
+            <h2>Nearby Matter devices</h2>
+            <button id="find">Find devices</button>
+          </div>
+          <p id="discovery" role="status">
+            Search for devices in pairing mode. You can scan labels even if
+            nothing appears.
+          </p>
+          <div id="nearby"></div>
+        </section>
+        <section>
+          <div class="tabs" id="modes">
+            <button class="primary" data-mode="label">New device</button
+            ><button data-mode="share">Already paired</button>
+          </div>
+          <p id="guide">
+            Use the original QR or number from the label. Scan in any order.
+          </p>
+          <div class="camera">
+            <div id="intro">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 80 80"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="4"
+                stroke-linejoin="round"
+              >
+                <path d="M5 23V5H23M57 5H75V23M75 57V75H57M23 75H5V57" />
+                <path
+                  d="M19 19H34V34H19ZM46 19H61V34H46ZM19 46H34V61H19ZM46 45V54H54V62M61 45V49M61 57V62M45 62H48"
+                />
+              </svg>
+              <p>One Matter QR at a time</p>
+            </div>
+            <video muted playsinline hidden></video>
+            <div class="guide" hidden></div>
+          </div>
+          <div class="actions">
+            <button id="camera" class="primary">Scan codes</button
+            ><label class="pick"
+              >Choose photos<input
+                id="file"
+                type="file"
+                accept="image/*"
+                multiple
+            /></label>
+          </div>
+          <div id="message" aria-live="polite">Photos stay on your phone.</div>
+          <small
+            >Codes are encrypted on this server until paired or removed.</small
+          >
+          <details id="manual">
+            <summary>Paste codes or enter numbers</summary>
+            <form id="paste">
+              <textarea
+                rows="3"
+                aria-label="Matter codes"
+                placeholder="One code per line"
+                maxlength="16000"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+              ></textarea
+              ><button style="margin-top: 8px">Save codes</button>
+            </form>
+          </details>
+        </section>
+        <section>
+          <div class="head">
+            <h2>Pairing queue</h2>
+            <span class="pill" id="count">0 ready</span>
+          </div>
+          <p id="reason"></p>
+          <progress id="meter" hidden></progress>
+          <div id="jobs"></div>
+          <button hidden id="again">Requeue failed entries</button
+          ><button class="primary" id="batch" disabled>Start pairing</button>
+          <details>
+            <summary>Which bulbs can I pair?</summary>
+            <p>
+              Power on unpaired bulbs within Bluetooth range of Home Assistant.
+              Your phone only scans labels. The server pairs them one at a time,
+              even if you close this page.
+            </p>
+            <p>
+              For a new KAJPLATS, turn it off and on to reopen its 15-minute
+              pairing window. For a bulb already in Google Home, choose Already
+              paired and use a fresh sharing code.
+            </p>
+            <p>
+              To erase a KAJPLATS, start with it on, then switch off and on six
+              times quickly. Leave it on. This resets every bulb on that switch,
+              including paired ones.
+            </p>
+          </details>
+        </section>
+        <section>
+          <div class="head">
+            <h2>Paired lights</h2>
+            <span id="total" class="pill">0</span>
+          </div>
+          <p>Identify sends a five-second signal to one bulb.</p>
+          <div id="lights"></div>
+        </section>
+      </div>
+    </main>
+    <script src="jsQR.js"></script>
+    <script>
+      const $ = (s) => document.querySelector(s),
+        msg = (x) => ($("#message").textContent = x);
+      const elem = (tag, text, cls = "") => {
+        let e = document.createElement(tag);
+        e.className = cls;
+        e.textContent = text;
+        return e;
+      };
+      function btn(name, fn, disabled = false, cls = "") {
+        let e = elem("button", name, cls);
+        e.onclick = fn;
+        e.disabled = disabled;
+        return e;
+      }
+      let mode = "label",
+        searching = false;
+      for (let b of document.querySelectorAll("[data-tab]"))
+        b.onclick = () => {
+          closeCam();
+          for (let item of document.querySelectorAll("[data-tab]")) {
+            let active = b === item;
+            item.classList.toggle("primary", active);
+            $("#" + item.dataset.tab).hidden = !active;
+          }
+        };
+      for (let b of document.querySelectorAll("[data-mode]"))
+        b.onclick = () => {
+          if (busy) return;
+          closeCam();
+          mode = b.dataset.mode;
+          for (let item of document.querySelectorAll("[data-mode]"))
+            item.classList.toggle("primary", b === item);
+          $("#guide").textContent =
+            mode === "share"
+              ? "In Google Home, open the bulb settings, then Linked Matter apps & services → Link apps & services → Use pairing code. Save the temporary code here and start promptly."
+              : "Use the original QR or number from the label. Scan in any order.";
+          $("#manual").open = mode === "share";
+          $("#paste textarea").value = "";
+        };
+      $("#again").onclick = () => api("retry_all");
+      $("#join").onclick = async () => {
+        if (
+          confirm(
+            "Allow nearby Zigbee devices to join your ZHA network for 120 seconds?",
+          )
+        )
+          $("#zmsg").textContent =
+            (await api("join", { confirm: true })) ||
+            "Check ZHA for the join state.";
+      };
+      $("#closejoin").onclick = async () =>
+        ($("#zmsg").textContent =
+          (await api("close_join")) || "Check ZHA for the join state.");
+      $("#find").onclick = async () => {
+        searching = true;
+        $("#find").disabled = true;
+        $("#discovery").textContent = "Looking for devices…";
+        $("#discovery").textContent =
+          (await api("discover")) || "Scan again or add a code directly.";
+        searching = false;
+        last = "";
+        api();
+      };
+      let last = "",
+        busy = false,
+        seq = 0,
+        shown = 0;
+      function render(d) {
+        let snap = JSON.stringify({ ...d, message: "" });
+        if (snap === last) return;
+        last = snap;
+        const z = d.core;
+        $("#zstatus").textContent = z.seconds
+          ? "Joining requested · " + z.seconds + " s remaining"
+          : z.zha
+            ? z.count + " devices in ZHA, including the coordinator."
+            : "ZHA unavailable. Set up Zigbee Home Automation first.";
+        $("#join").disabled = !z.zha || z.seconds > 0;
+        $("#closejoin").disabled = !z.zha && !z.seconds;
+        $("#joined").replaceChildren(
+          ...z.added.map((name) => elem("div", "Joined · " + name, "row")),
+        );
+        $("#found").replaceChildren(
+          ...z.pending.map((x) =>
+            elem(
+              "div",
+              x.integration + " · " + x.source + " × " + x.count,
+              "row",
+            ),
+          ),
+        );
+        if (!z.pending.length)
+          $("#found").append(
+            elem(
+              "p",
+              z.ok ? "No pending discoveries." : "Waiting for Home Assistant.",
+            ),
+          );
+        $("#find").disabled = searching || d.running || d.scanning || !d.online;
+        $("#nearby").replaceChildren(
+          ...d.nearby.map((x) =>
+            elem(
+              "div",
+              (x.vendor === 4476 ? "IKEA" : "Matter") +
+                " · " +
+                (x.product || "Unknown model") +
+                " · Match ID " +
+                x.disc,
+              "row",
+            ),
+          ),
+        );
+        $("#again").hidden =
+          d.running || !d.jobs.some((j) => j.status === "Retry");
+        let n = d.jobs.filter(
+            (j) =>
+              j.status === "Ready" &&
+              (d.ready || (d.online && j.mode === "share")),
+          ).length,
+          done = d.jobs.filter((j) => j.status === "Paired").length;
+        $("#health").textContent = d.ready
+          ? "Server ready"
+          : d.online
+            ? "Sharing ready"
+            : "Matter offline";
+        $("#health").className = "pill" + (d.ready ? "" : " warn");
+        $("#reason").textContent =
+          d.why ||
+          (d.running ? "Keep bulbs powered. You can close this page." : "");
+        $("#count").textContent = n + " ready · " + done + " paired";
+        let a = $("#batch");
+        a.disabled = d.stopping || (!d.running && (d.scanning || !n));
+        a.textContent = d.running
+          ? d.stopping
+            ? "Stopping after this device…"
+            : "Stop after this device"
+          : "Start pairing" + (n ? " (" + n + ")" : "");
+        a.onclick = () => api(d.running ? "stop" : "start");
+        $("#meter").hidden = !d.running;
+        let list = $("#jobs");
+        list.replaceChildren();
+        if (!d.jobs.length)
+          list.append(
+            elem("p", "No codes yet. Scan a label to add it here.", "empty"),
+          );
+        for (let j of d.jobs) {
+          let r = elem("div", "", "row"),
+            description = elem("div", "#" + j.id + " · " + j.name, "grow");
+          description.append(
+            elem(
+              "small",
+              j.node
+                ? "Node " + j.node
+                : (j.mode === "share" ? "Shared · " : "") +
+                    "Match ID " +
+                    j.disc +
+                    (d.nearby.some((x) => x.disc === j.disc) ? " · Seen" : ""),
+            ),
+            elem("small", j.note),
+          );
+          r.append(
+            description,
+            elem("span", j.status, "pill" + (j.note ? " warn" : "")),
+          );
+          if (!d.running) {
+            if (j.note)
+              r.append(btn("Retry", () => api("retry", { id: j.id })));
+            r.append(
+              btn(
+                "Remove",
+                () => {
+                  if (
+                    confirm(
+                      "Forget queue entry #" +
+                        j.id +
+                        "? Paired devices stay in Home Assistant.",
+                    )
+                  )
+                    api("remove", { id: j.id });
+                },
+                false,
+                "danger",
+              ),
+            );
+          }
+          list.append(r);
+        }
+        $("#total").textContent = d.bulbs.length;
+        let lights = $("#lights");
+        lights.replaceChildren();
+        for (let b of d.bulbs) {
+          let r = elem("div", "", "row"),
+            desc = elem("div", b.name, "grow");
+          desc.append(
+            elem("small", "Light " + b.node + (b.online ? "" : " · offline")),
+          );
+          r.append(
+            desc,
+            btn(
+              "Identify",
+              () => api("identify", { id: b.node, ep: b.ep }),
+              !b.online,
+            ),
+          );
+          lights.append(r);
+        }
+      }
+      async function api(op = "state", data = {}) {
+        if (op === "add" && !data.mode) data.mode = mode;
+        let id = ++seq;
+        try {
+          let res = await fetch("./api", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Queue": "1" },
+            body: JSON.stringify({ op, ...data }),
+            signal: AbortSignal.timeout(42000),
+          });
+          if (!res.ok) throw Error();
+          let d = await res.json();
+          if (id > shown) {
+            shown = id;
+            render(d);
+          }
+          if (d.message) msg(d.message);
+          return d.message;
+        } catch {
+          last = "";
+          $("#health").textContent = "Reconnect";
+          $("#batch").disabled = true;
+          msg("Connection lost. Reopen the queue to check what was saved.");
+          return "";
+        }
+      }
+      let v = $("video"),
+        canvas = document.createElement("canvas"),
+        ctx = canvas.getContext("2d", { willReadFrequently: true }),
+        previous = "",
+        seen = 0;
+      function read(src, w, h, crop = false) {
+        let side = Math.min(w, h),
+          cw = crop ? side : w,
+          ch = crop ? side : h,
+          scale = Math.min(1, (crop ? 750 : 1700) / Math.max(cw, ch));
+        canvas.width = cw * scale;
+        canvas.height = ch * scale;
+        ctx.drawImage(
+          src,
+          (w - cw) / 2,
+          (h - ch) / 2,
+          cw,
+          ch,
+          0,
+          0,
+          canvas.width,
+          canvas.height,
+        );
+        let im = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        return jsQR(im.data, im.width, im.height, {
+          inversionAttempts: "dontInvert",
+        })?.data;
+      }
+      async function loop() {
+        if (!v.srcObject) return;
+        try {
+          if (v.readyState >= 2 && !busy) {
+            let code = read(v, v.videoWidth, v.videoHeight, true);
+            if (code && (code !== previous || Date.now() - seen > 4500)) {
+              previous = code;
+              let m = await api("add", { code });
+              seen = Date.now();
+              if (m.startsWith("Saved")) {
+                navigator.vibrate?.(60);
+                msg(m + " · Scan the next one");
+              }
+            }
+          }
+        } finally {
+          if (v.srcObject) setTimeout(loop, 230);
+        }
+      }
+      function closeCam() {
+        v.srcObject?.getTracks().forEach((x) => x.stop());
+        v.srcObject = null;
+        v.hidden = $(".guide").hidden = true;
+        $("#intro").hidden = false;
+        $("#camera").textContent = "Scan codes";
+        previous = "";
+      }
+      $("#camera").onclick = async () => {
+        if (v.srcObject) return closeCam();
+        try {
+          v.srcObject = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1600 },
+            },
+            audio: false,
+          });
+          v.hidden = $(".guide").hidden = false;
+          $("#intro").hidden = true;
+          await v.play();
+          $("#camera").textContent = "Stop camera";
+          msg("Hold one QR inside the frame.");
+          loop();
+        } catch {
+          closeCam();
+          msg(
+            "Camera unavailable. Open Home Assistant over HTTPS or choose photos.",
+          );
+        }
+      };
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) closeCam();
+      });
+      window.onpagehide = closeCam;
+      $("#file").onchange = async (e) => {
+        let photoMode = mode,
+          files = [...e.target.files];
+        e.target.value = "";
+        if (!files.length) return;
+        busy = true;
+        let saved = 0,
+          dupes = 0,
+          miss = [];
+        try {
+          for (let [n, f] of files.entries()) {
+            msg("Reading " + (n + 1) + " of " + files.length);
+            try {
+              let im = await createImageBitmap(f),
+                code = read(im, im.width, im.height);
+              im.close();
+              let m = code ? await api("add", { code, mode: photoMode }) : "";
+              if (m.startsWith("Saved")) saved++;
+              else if (m.startsWith("Already")) dupes++;
+              else miss.push(n + 1);
+            } catch {
+              miss.push(n + 1);
+            }
+          }
+        } finally {
+          busy = false;
+          msg(
+            saved +
+              " saved · " +
+              dupes +
+              " duplicates" +
+              (miss.length ? " · Rescan photos " + miss.join(", ") : ""),
+          );
+        }
+      };
+      $("#paste").onsubmit = async (e) => {
+        e.preventDefault();
+        let field = $("#paste textarea"),
+          lines = field.value.split(/\r?\n/).filter((x) => x.trim()),
+          bad = [],
+          saved = 0,
+          dupes = 0,
+          initial = mode;
+        if (!lines.length || busy) return;
+        busy = true;
+        field.disabled = true;
+        try {
+          for (let code of lines) {
+            let m = await api("add", { code, mode: initial });
+            if (m.startsWith("Saved")) saved++;
+            else if (m.startsWith("Already")) dupes++;
+            else bad.push(code);
+          }
+        } finally {
+          busy = false;
+          field.disabled = false;
+          field.value = bad.join("\n");
+          msg(
+            saved +
+              " saved · " +
+              dupes +
+              " duplicates" +
+              (bad.length ? " · Check remaining codes" : ""),
+          );
+        }
+      };
+      api();
+      setInterval(() => {
+        if (!document.hidden) api();
+      }, 3000);
+    </script>
+  </body>
+</html>

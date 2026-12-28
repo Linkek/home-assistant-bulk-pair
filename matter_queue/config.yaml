@@ -1,0 +1,17 @@
+name: Bulk Pair
+version: "1.1.0"
+slug: matter_queue
+description: Queue Matter labels and sharing codes, find nearby devices and pair Zigbee devices through ZHA.
+url: https://github.com/Linkek/home-assistant-bulk-pair
+arch: [amd64, aarch64]
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:line-scan
+panel_admin: true
+panel_title: Bulk Pair
+homeassistant_api: true
+options: {}
+schema: {}

@@ -1,0 +1,227 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import qrcode
+from aiohttp import web
+from playwright.async_api import async_playwright
+
+from matter_queue import server as app
+
+
+def label(disc):
+    val = (4476 << 3) | (36866 << 19) | (2 << 37) | (disc << 45) | (20202021 << 57)
+    raw = val.to_bytes(11, "little")
+    s = "MT:"
+    for i in range(0, len(raw), 3):
+        part = raw[i : i + 3]
+        n = int.from_bytes(part, "little")
+        for _ in range({2: 4, 3: 5}[len(part)]):
+            s += app.ALPHABET[n % 38]
+            n //= 38
+    return s
+
+
+class Suite(unittest.IsolatedAsyncioTestCase):
+    async def test_queue(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            q = app.Queue(root)
+            a, b = label(19), label(81)
+            self.assertEqual(app.decode(a), ("KAJPLATS GU10", 19))
+            self.assertIn("Scan", q.add("https://invalid.test"))
+            self.assertIn("Saved", q.add(a))
+            self.assertIn("Already", q.add(a))
+            self.assertNotIn(a, json.dumps(q.state()))
+            self.assertNotIn(a.encode(), (root / "queue.db").read_bytes())
+            q.add(b)
+            q.db.close()
+            q = app.Queue(root)
+            q.ready = q.online = True
+            calls = []
+
+            async def rpc(cmd=None, **args):
+                if not cmd:
+                    return dict(
+                        thread_credentials_set=True,
+                        ble_proxy_enabled=True,
+                        schema_version=15,
+                    )
+                calls.append(args["code"])
+                if len(calls) == 1:
+                    raise app.Fault()
+                return {"node_id": 123}
+
+            with patch.object(app, "rpc", rpc):
+                await q.action({"op": "start"})
+                await q.task
+                self.assertEqual(calls, [a, b])
+                self.assertEqual(
+                    [x["status"] for x in q.state()["jobs"]], ["Retry", "Paired"]
+                )
+                self.assertIsNone(
+                    q.sql("select secret from jobs where node=123").fetchone()[0]
+                )
+                await q.action({"op": "retry", "id": 1})
+                await q.action({"op": "start"})
+                await q.task
+                self.assertEqual(calls, [a, b, a])
+            q.db.close()
+
+    async def test_mixed(self):
+        # Public Matter example code, never read installed device codes.
+        self.assertEqual(app.manual("34970112332"), 15)
+        with self.assertRaises(ValueError):
+            app.manual("34970112331")
+        with tempfile.TemporaryDirectory() as d:
+            q = app.Queue(Path(d))
+            try:
+                q.ready = q.online = True
+                q.add(label(110))
+                q.add(label(85))
+                q.add("3497-011-2332", "share")
+                seen = []
+
+                async def rpc(cmd=None, **args):
+                    if not cmd:
+                        return dict(
+                            thread_credentials_set=True,
+                            ble_proxy_enabled=True,
+                            schema_version=15,
+                        )
+                    if cmd == "discover":
+                        return [
+                            {
+                                "long_discriminator": 85,
+                                "addresses": ["private"],
+                                "product_id": 36866,
+                            }
+                        ]
+                    seen.append((args["code"], args["network_only"]))
+                    return {"node_id": len(seen)}
+
+                with patch.object(app, "rpc", rpc):
+                    await q.action({"op": "discover"})
+                    self.assertNotIn("private", json.dumps(q.state()))
+                    await q.action({"op": "start"})
+                    await q.task
+                    self.assertEqual(
+                        seen,
+                        [
+                            ("34970112332", True),
+                            (label(85), False),
+                            (label(110), False),
+                        ],
+                    )
+                with patch.object(q.core, "permit") as permit:
+                    await q.action({"op": "join"})
+                    permit.assert_not_called()
+                    await q.action({"op": "join", "confirm": True})
+                    permit.assert_awaited_once_with(120)
+                    await q.action({"op": "close_join"})
+                    permit.assert_awaited_with(0)
+            finally:
+                q.db.close()
+
+    async def test_mobile(self):
+        with tempfile.TemporaryDirectory() as d:
+            img = Path(d) / "label.png"
+            qrcode.make(label(201)).save(img)
+
+            async def rpc(cmd=None, **args):
+                if not cmd:
+                    return dict(
+                        thread_credentials_set=True,
+                        ble_proxy_enabled=True,
+                        schema_version=15,
+                    )
+                if cmd == "get_nodes":
+                    return []
+                return {"node_id": 456}
+
+            with patch.object(app, "rpc", rpc):
+                api = app.create(Path(d))
+
+                async def testonly(request, handler):
+                    return await handler(request.clone(remote="172.30.32.2"))
+
+                api.middlewares.insert(0, web.middleware(testonly))
+                runner = web.AppRunner(api)
+                await runner.setup()
+                site = web.TCPSite(runner, "127.0.0.1", 0)
+                await site.start()
+                try:
+                    async with async_playwright() as pw:
+                        b = await pw.chromium.launch(channel="chrome", headless=True)
+                        page = await b.new_page(
+                            viewport={"width": 375, "height": 750}, is_mobile=True
+                        )
+                        page.set_default_timeout(5000)
+                        page.on("pageerror", lambda err: print(err.name))
+                        await page.goto(
+                            "http://127.0.0.1:" + str(runner.addresses[0][1])
+                        )
+                        await page.locator("#file").set_input_files(str(img))
+                        await page.get_by_text("1 saved · 0 duplicates").wait_for()
+                        await page.locator("#file").set_input_files(str(img))
+                        await page.get_by_text("0 saved · 1 duplicates").wait_for()
+                        await page.reload()
+                        await page.get_by_text("Start pairing (1)").wait_for()
+                        self.assertTrue(
+                            await page.evaluate(
+                                "document.documentElement.scrollWidth <= innerWidth"
+                            )
+                        )
+                        await page.screenshot(path="mobile.png", full_page=True)
+                        await page.locator("#batch").click()
+                        await page.get_by_text("Node 456").wait_for()
+                        # A real QR image delivered as a synthetic camera stream.
+                        import base64
+
+                        qrcode.make(label(4095)).save(img)
+                        await page.evaluate(
+                            """async raw=>{
+                            const im=new Image()
+                            im.src='data:image/png;base64,'+raw
+                            await im.decode()
+                            const c=document.createElement('canvas')
+                            c.width=c.height=640
+                            const ctx=c.getContext('2d')
+                            ctx.drawImage(im,0,0,640,640)
+                            navigator.mediaDevices.getUserMedia=async()=>{
+                                const stream=c.captureStream(5)
+                                setTimeout(()=>ctx.drawImage(im,0,0,640,640),150)
+                                return stream
+                            }
+                        }""",
+                            base64.b64encode(img.read_bytes()).decode(),
+                        )
+                        await page.locator("#camera").click()
+                        await page.get_by_text("Match ID 4095").wait_for()
+                        await page.get_by_text("Stop camera").click()
+                        self.assertEqual(await page.locator("#jobs .row").count(), 2)
+                        await page.get_by_text("Already paired", exact=True).click()
+                        await page.locator("textarea").fill(
+                            "3497-011-2332\n34970112332\ninvalid"
+                        )
+                        await page.get_by_text("Save codes", exact=True).click()
+                        await page.get_by_text(
+                            "1 saved · 1 duplicates · Check remaining codes"
+                        ).wait_for()
+                        self.assertEqual(
+                            await page.locator("textarea").input_value(), "invalid"
+                        )
+                        await page.get_by_text("Zigbee", exact=True).click()
+                        await page.get_by_text("Zigbee joining", exact=True).wait_for()
+                        self.assertTrue(await page.locator("#join").is_disabled())
+                        await page.get_by_text("Discovered", exact=True).click()
+                        await page.get_by_text("Found by Home Assistant").wait_for()
+                        await b.close()
+                finally:
+                    await runner.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

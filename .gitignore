@@ -1,0 +1,6 @@
+.venv/
+node_modules/
+__pycache__/
+/mobile.png
+queue.db*
+queue.key
