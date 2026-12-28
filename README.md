@@ -10,6 +10,12 @@ Scan a stack of Matter labels on your phone, turn on the bulbs, then start a sin
 2. Find **Bulk Pair**, choose **Install** and wait for the local build. The first install needs internet access to download the base image and packages.
 3. Choose **Start**, then **Show in sidebar**. Open Bulk Pair as an administrator. Use HTTPS for the camera, or select photos from your phone.
 
+## Manage scans and devices
+
+Expand **Scanned codes** to reveal a saved setup code privately. Expand **In Home Assistant** to review Matter nodes, offline first. **Remove device** disconnects a device from this controller after confirmation. **Forget scan** deletes only the saved entry.
+
+On supported servers, **Pair up to two at once** enables experimental concurrent QR pairing. See [pairing and removal details](matter_queue/DOCS.md) for limitations.
+
 ## Scan and name lights
 
 Open Bulk Pair over HTTPS and allow camera access. If the preview stays blank, tap **Take photo** or **Choose photos**. A reverse proxy must allow the camera on the Home Assistant origin. A policy of `camera=()` blocks live video.

@@ -52,7 +52,7 @@ def manual(code):
     return (int(code[0]) & 3) * 4 + (mid >> 14)
 
 
-def decode(code, details=False):
+def decode(code, details=False, numeric=False):
     if not code.startswith("MT:") or len(code) < 22 or len(code) > 512:
         raise ValueError()
     v = code[3:]
@@ -67,6 +67,20 @@ def decode(code, details=False):
     disc = (raw >> 45) & 4095
     pin = (raw >> 57) & 134217727
     if raw & 7 or raw >> 84 or pin in BAD or pin > 99999998 or ((raw >> 35) & 3) == 3:
+        raise ValueError()
+    if numeric:
+        long = bool((raw >> 35) & 3)
+        head = (disc >> 10) + (4 if long else 0)
+        middle = (((disc >> 8) & 3) << 14) | (pin & 16383)
+        prefix = f"{head}{middle:05d}{pin >> 14:04d}" + (
+            f"{vid:05d}{pid:05d}" if long else ""
+        )
+        for digit in "0123456789":
+            try:
+                manual(prefix + digit)
+                return prefix + digit
+            except ValueError:
+                continue
         raise ValueError()
     name = (
         "KAJPLATS GU10"
@@ -149,7 +163,7 @@ class Queue:
         )
         if "mode" not in [r[1] for r in self.sql("PRAGMA table_info(jobs)")]:
             self.sql("ALTER TABLE jobs ADD COLUMN mode TEXT DEFAULT 'label'")
-        for field in ("vendor", "product", "attempts"):
+        for field in ("vendor", "product", "attempts", "retain"):
             if field not in [r[1] for r in self.sql("PRAGMA table_info(jobs)")]:
                 self.sql(f"ALTER TABLE jobs ADD COLUMN {field} INTEGER DEFAULT 0")
         self.core = Core()
@@ -159,6 +173,11 @@ class Queue:
         self.last_view = time.monotonic()
         self.active_since = 0
         self.phase = ""
+        self.limit = 1
+        self.parallel_supported = False
+        self.slowdown = False
+        self.removing = False
+        self.node_lock = asyncio.Lock()
         self.deadline = 0
         self.planned = 0
         self.finished = 0
@@ -235,7 +254,7 @@ class Queue:
         jobs = [
             dict(r)
             for r in self.sql(
-                "SELECT id,name,disc,status,note,node,mode,vendor,product,attempts FROM jobs ORDER BY id"
+                "SELECT id,name,disc,status,note,node,mode,vendor,product,attempts,retain,secret IS NOT NULL AS stored FROM jobs ORDER BY id"
             )
         ]
         known = {x["node"]: x for x in self.nodes}
@@ -260,6 +279,10 @@ class Queue:
             "nearby": near,
             "bluetooth": self.ble_ok,
             "nodes": self.nodes,
+            "removing": self.removing,
+            "parallel": self.parallel_supported,
+            "slowdown": self.slowdown,
+            "limit": self.limit,
             "phase": self.phase if self.running() else "",
             "elapsed": int(time.monotonic() - self.active_since)
             if self.running() and self.active_since
@@ -311,6 +334,12 @@ class Queue:
             job = self.sql(
                 "SELECT id,status,node FROM jobs WHERE tag=?", (tag,)
             ).fetchone()
+            if job["status"] == "Removed":
+                self.sql(
+                    "UPDATE jobs SET secret=?,mode=?,retain=0,status='Ready',note='',attempts=0 WHERE id=?",
+                    (self.cipher.encrypt(code.encode()), mode, job["id"]),
+                )
+                return f"Saved #{job['id']} · {name}"
             if job["status"] == "Paired":
                 current = next(
                     (x for x in self.nodes if x["node"] == job["node"]), None
@@ -323,6 +352,86 @@ class Queue:
                 return f"Already paired here · Node {job['node']} · {status}"
             return f"Already saved · #{job['id']} · {job['status']}"
         return f"Saved #{cur.lastrowid} · {name}"
+
+    def reveal(self, i):
+        row = self.sql("SELECT secret FROM jobs WHERE id=?", (i,)).fetchone()
+        if not row or not row[0]:
+            return {}
+        code = self.cipher.decrypt(row[0]).decode()
+        return {
+            "code": code,
+            "number": decode(code, numeric=True) if code.startswith("MT:") else code,
+        }
+
+    def node_token(self, n):
+        identity = (
+            self.core.fabric,
+            n["node_id"],
+            n.get("date_commissioned"),
+            n.get("available"),
+            n.get("is_bridge"),
+            n.get("attributes", {}).get("0/40/18"),
+        )
+        return hmac.digest(self.key, repr(identity).encode(), "sha256").hex()
+
+    def update_nodes(self, nodes):
+        self.bulbs = lights(nodes)
+        self.nodes = [
+            {
+                "node": n["node_id"],
+                "token": self.node_token(n),
+                "online": bool(n["available"]),
+                "name": n["attributes"].get("0/40/3") or "Matter device",
+                "vendor": n["attributes"].get("0/40/1") or "",
+                "version": n["attributes"].get("0/40/10") or "",
+                "bridge": bool(n.get("is_bridge")),
+            }
+            for n in nodes
+        ]
+
+    async def remove_node(self, d):
+        i = d.get("id")
+        if (
+            type(i) is not int
+            or d.get("confirm") is not True
+            or not self.online
+            or self.scanning
+            or self.removing
+            or self.running()
+        ):
+            return "Cannot remove this device right now."
+        self.removing = True
+        try:
+            async with self.node_lock:
+                info = await rpc()
+                nodes = await rpc("get_nodes")
+                node = next((x for x in nodes if x["node_id"] == i), None)
+                if (
+                    not node
+                    or node.get("is_bridge") is not False
+                    or self.core.fabric is None
+                    or info.get("compressed_fabric_id") != self.core.fabric
+                    or i == info.get("controller_node_id")
+                    or not node.get("date_commissioned")
+                    or d.get("token") != self.node_token(node)
+                ):
+                    return (
+                        "Device changed or protected. Refresh and check Home Assistant."
+                    )
+                await rpc("remove_node", node_id=i)
+                nodes = await rpc("get_nodes")
+                self.update_nodes(nodes)
+                if any(x["node_id"] == i for x in nodes):
+                    return "Removal not confirmed. Check Home Assistant."
+                self.sql(
+                    "UPDATE jobs SET status='Removed',note='Removed from Matter Server. Check pairing mode before adding again.',node=NULL WHERE node=? AND status='Paired'",
+                    (i,),
+                )
+                return f"Removed node {i} from Matter Server. Home Assistant may take a moment to refresh."
+        except TRANSPORT_ERRORS:
+            return "Removal not confirmed. Check Home Assistant before retrying."
+        finally:
+            self.removing = False
 
     async def poll(self):
         while True:
@@ -343,19 +452,9 @@ class Queue:
                 )
                 self.ready = not self.why
                 self.core.fabric = info.get("compressed_fabric_id")
-                nodes = await rpc("get_nodes")
-                self.bulbs = lights(nodes)
-                self.nodes = [
-                    {
-                        "node": n["node_id"],
-                        "online": bool(n["available"]),
-                        "name": n["attributes"].get("0/40/3") or "Matter device",
-                        "vendor": n["attributes"].get("0/40/1") or "",
-                        "version": n["attributes"].get("0/40/10") or "",
-                        "bridge": bool(n.get("is_bridge")),
-                    }
-                    for n in nodes
-                ]
+                self.parallel_supported = info.get("schema_version", 0) >= 15
+                async with self.node_lock:
+                    self.update_nodes(await rpc("get_nodes"))
             except TRANSPORT_ERRORS:
                 self.online = False
                 self.ready = False
@@ -385,173 +484,239 @@ class Queue:
             self.scanning = False
 
     async def fixture(self, rows, started):
-        """One pass over the original QR selection. Require a fresh, unique BLE match."""
         try:
-            while rows and not self.stop and time.monotonic() < self.deadline:
-                self.phase = (
-                    "Watching for bulbs" if self.ble_ok else "Waiting for Bluetooth"
-                )
-                choices = []
-                for x in self.ble:
-                    if x["seen"] < max(started, time.monotonic() - 25):
-                        continue
-                    matches = [j for j in rows if self.matches(j, x)]
-                    if len(matches) == 1:
-                        choices.append((x["signal"], matches[0]["id"]))
-                if not choices or not self.ble_ok or not self.ready:
-                    await asyncio.sleep(1)
-                    continue
-                i = max(choices)[1]
-                rows = [j for j in rows if j["id"] != i]
-                self.sql(
-                    "UPDATE jobs SET status='Ready',note='' WHERE id=? AND status='Retry'",
-                    (i,),
-                )
-                await self.run([i], fixture=True)
+            await self.run([j["id"] for j in rows], fixture=started)
         finally:
             self.deadline = 0
 
-    async def run(self, ids, fast=False, fixture=False):
-        if not fixture:
-            self.planned = len(ids)
-            self.finished = 0
+    async def run(self, ids, fast=False, fixture=None):
+        self.planned = len(ids)
+        self.finished = 0
         pending = list(ids)
         second = []
-        while (pending or second) and not self.stop:
-            if not pending:
-                pending, second = second, []
-                fast = False
-            signals = [x for x in self.sightings() if x["live"]]
-            rows = {
-                r["id"]: r
-                for r in self.sql(
-                    "SELECT id,mode,name,disc,vendor,product FROM jobs WHERE status='Ready'"
-                )
-            }
-
-            def rank(i, rows=rows, signals=signals):
-                j = rows[i]
-                match = any(self.matches(j, x) for x in signals)
-                return (
-                    j["mode"] != "share",
-                    not match,
-                    j["name"] == "Matter manual code" and match,
-                )
-
-            i = min(pending, key=rank)
-            pending.remove(i)
-            row = self.sql(
-                "SELECT secret,mode FROM jobs WHERE id=? AND status='Ready'", (i,)
-            ).fetchone()
-            if not row:
-                continue
-            self.active_since = time.monotonic()
-            self.phase = f"Pairing #{i}"
-            self.sql(
-                "UPDATE jobs SET status='Pairing',note='',attempts=attempts+1 WHERE id=?",
-                (i,),
+        active = {}
+        rows = {
+            r["id"]: r
+            for r in self.sql(
+                "SELECT id,mode,name,disc,vendor,product FROM jobs WHERE status IN ('Ready','Retry')"
             )
-            share = row["mode"] == "share"
-            detected = any(self.matches(rows[i], x) for x in signals)
-            quick = False
-            try:
-                info = await rpc()
-                quick = (
-                    fast
-                    and not share
-                    and not detected
-                    and info.get("schema_version", 0) >= 14
-                )
-                if not share and (
-                    not (
-                        info.get("thread_credentials_set")
-                        or info.get("wifi_credentials_set")
-                    )
-                    or not (
-                        info.get("ble_proxy_enabled") or info.get("bluetooth_enabled")
-                    )
-                ):
-                    raise ConnectionError()
-                opts = (
-                    {"discovery_timeout_s": 12 if quick else 40}
-                    if info.get("schema_version", 0) >= 14
-                    else {}
-                )
-                res = await rpc(
-                    "commission_with_code",
-                    code=self.cipher.decrypt(row[0]).decode(),
-                    network_only=share,
-                    **opts,
-                )
-                node = int(res["node_id"])
-            except Fault as exc:
-                reason = (
-                    exc.args[0] if exc.args and isinstance(exc.args[0], str) else ""
-                )
-                if reason == "not-discovered" and quick:
-                    second.append(i)
-                    self.planned += 1
-                    self.sql(
-                        "UPDATE jobs SET status='Ready',note='Not found. Waiting for one longer attempt.' WHERE id=?",
-                        (i,),
-                    )
-                else:
-                    note = {
-                        "passcode-mismatch": "Code mismatch. Check the label or get a new sharing code.",
-                        "attestation-rejected": "Device verification failed. Check the device in Home Assistant.",
-                        "timeout": "Timed out. Check Home Assistant before trying again.",
-                        "not-discovered": "Not found. Reopen pairing mode or move closer to a Bluetooth adapter.",
-                    }.get(
-                        reason,
-                        "Try a new sharing code from the original app."
-                        if share
-                        else "Pairing failed. Check range and pairing mode. Already added? Use a sharing code.",
-                    )
+        }
+
+        def qr(j):
+            return j["mode"] == "label" and j["name"] != "Matter manual code"
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                while pending or second or active:
+                    expired = fixture is not None and time.monotonic() >= self.deadline
+                    if not active and (self.stop or expired):
+                        break
+                    if not pending and not active:
+                        pending, second = second, []
+                        fast = False
+                    signals = [
+                        x
+                        for x in self.sightings()
+                        if x["live"]
+                        and (
+                            fixture is None
+                            or (x["source"] == "Bluetooth" and x["seen"] >= fixture)
+                        )
+                    ]
+                    candidates = []
+                    for i in pending:
+                        j = rows[i]
+                        if active and (
+                            not qr(j)
+                            or any(
+                                not qr(rows[k]) or rows[k]["disc"] == j["disc"]
+                                for k in active
+                            )
+                        ):
+                            continue
+                        hits = [x for x in signals if self.matches(j, x)]
+                        if fixture is not None and (
+                            not self.ble_ok
+                            or not self.ready
+                            or not hits
+                            or not any(
+                                sum(self.matches(rows[k], x) for k in pending) == 1
+                                for x in hits
+                            )
+                        ):
+                            continue
+                        strength = max(
+                            (x.get("signal", -200) for x in hits), default=-200
+                        )
+                        candidates.append(
+                            (j["mode"] != "share", not hits, not qr(j), -strength, i)
+                        )
                     if (
-                        detected
-                        and not share
-                        and reason in ("timeout", "not-discovered")
+                        candidates
+                        and not self.stop
+                        and not expired
+                        and len(active) < self.limit
                     ):
-                        note = "A matching signal was seen but pairing failed. Check Home Assistant and move the bulb closer to the Bluetooth receiver."
-                    status = (
-                        "Check"
-                        if reason
-                        in ("timeout", "passcode-mismatch", "attestation-rejected")
-                        else "Retry"
+                        i = min(candidates)[-1]
+                        pending.remove(i)
+                        if fixture is not None:
+                            self.sql(
+                                "UPDATE jobs SET status='Ready',note='' WHERE id=? AND status='Retry'",
+                                (i,),
+                            )
+                        active[i] = (
+                            group.create_task(
+                                self.attempt(i, rows[i], signals, fast, second)
+                            ),
+                            time.monotonic(),
+                        )
+                        continue
+                    if not active:
+                        self.phase = (
+                            "Watching for bulbs"
+                            if self.ble_ok
+                            else "Waiting for Bluetooth"
+                        )
+                        self.active_since = 0
+                        await asyncio.sleep(1)
+                        continue
+                    self.phase = "Pairing " + ", ".join(f"#{i}" for i in active)
+                    self.active_since = min(t for _, t in active.values())
+                    await asyncio.wait(
+                        [task for task, _ in active.values()],
+                        timeout=1,
+                        return_when=asyncio.FIRST_COMPLETED,
                     )
-                    self.sql(
-                        "UPDATE jobs SET status=?,note=? WHERE id=?", (status, note, i)
-                    )
-            except TRANSPORT_ERRORS:
-                self.stop = True
-                self.sql(
-                    "UPDATE jobs SET status='Check',note=? WHERE id=?",
-                    (
-                        "Result unknown. Check Home Assistant before retrying. Queue paused.",
-                        i,
-                    ),
-                )
-                break
-            else:
-                self.sql(
-                    "UPDATE jobs SET status='Paired',secret=NULL,node=?,note='' WHERE id=?",
-                    (node, i),
-                )
-            self.finished += 1
+                    active = {k: v for k, v in active.items() if not v[0].done()}
+        finally:
             self.active_since = 0
-            await asyncio.sleep(0)
-        if pending or second:
             for i in pending + second:
                 self.sql(
                     "UPDATE jobs SET status='Retry',note='Stopped before the second pass.' WHERE id=? AND status='Ready' AND note!=''",
                     (i,),
                 )
 
+    async def attempt(self, i, job, signals, fast, second):
+        row = self.sql(
+            "SELECT secret,mode FROM jobs WHERE id=? AND status='Ready'", (i,)
+        ).fetchone()
+        if not row:
+            return
+        self.sql(
+            "UPDATE jobs SET status='Pairing',note='',attempts=attempts+1 WHERE id=?",
+            (i,),
+        )
+        share = row["mode"] == "share"
+        detected = any(self.matches(job, x) for x in signals)
+        quick = False
+        try:
+            info = await rpc()
+            quick = (
+                fast
+                and not share
+                and not detected
+                and info.get("schema_version", 0) >= 14
+            )
+            if not share and (
+                not (
+                    info.get("thread_credentials_set")
+                    or info.get("wifi_credentials_set")
+                )
+                or not (info.get("ble_proxy_enabled") or info.get("bluetooth_enabled"))
+            ):
+                raise ConnectionError()
+            opts = (
+                {"discovery_timeout_s": 12 if quick else 40}
+                if info.get("schema_version", 0) >= 14
+                else {}
+            )
+            res = await rpc(
+                "commission_with_code",
+                code=self.cipher.decrypt(row[0]).decode(),
+                network_only=share,
+                **opts,
+            )
+            node = int(res["node_id"])
+        except Fault as exc:
+            reason = exc.args[0] if exc.args and isinstance(exc.args[0], str) else ""
+            if reason in ("timeout", "busy", "other", "") and self.limit == 2:
+                self.limit = 1
+                self.slowdown = True
+            if reason == "not-discovered" and quick:
+                second.append(i)
+                self.planned += 1
+                self.sql(
+                    "UPDATE jobs SET status='Ready',note='Not found. Waiting for one longer attempt.' WHERE id=?",
+                    (i,),
+                )
+            else:
+                note = {
+                    "passcode-mismatch": "Code mismatch. Check the label or get a new sharing code.",
+                    "attestation-rejected": "Device verification failed. Check the device in Home Assistant.",
+                    "timeout": "Timed out. Check Home Assistant before trying again.",
+                    "not-discovered": "Not found. Reopen pairing mode or move closer to a Bluetooth adapter.",
+                }.get(
+                    reason,
+                    "Try a new sharing code from the original app."
+                    if share
+                    else "Pairing failed. Check range and pairing mode. Already added? Use a sharing code.",
+                )
+                if detected and not share and reason in ("timeout", "not-discovered"):
+                    note = "A matching signal was seen but pairing failed. Check Home Assistant and move the bulb closer to the Bluetooth receiver."
+                status = (
+                    "Check"
+                    if reason
+                    in ("timeout", "passcode-mismatch", "attestation-rejected")
+                    else "Retry"
+                )
+                self.sql(
+                    "UPDATE jobs SET status=?,note=? WHERE id=?", (status, note, i)
+                )
+        except TRANSPORT_ERRORS:
+            self.stop = True
+            self.sql(
+                "UPDATE jobs SET status='Check',note=? WHERE id=?",
+                (
+                    "Result unknown. Check Home Assistant before retrying. Queue paused.",
+                    i,
+                ),
+            )
+            return
+        else:
+            self.sql(
+                "UPDATE jobs SET status='Paired',secret=CASE WHEN retain=1 AND mode='label' THEN secret ELSE NULL END,node=?,note='' WHERE id=?",
+                (node, i),
+            )
+        self.finished += 1
+        await asyncio.sleep(0)
+
     async def action(self, d):
         op = d.get("op")
         i = d.get("id")
+        if op == "retain" and type(i) is int and type(d.get("keep")) is bool:
+            updated = self.sql(
+                "UPDATE jobs SET retain=?,secret=CASE WHEN ?=0 AND status IN ('Paired','Removed') THEN NULL ELSE secret END WHERE id=? AND mode='label' AND secret IS NOT NULL",
+                (d["keep"], d["keep"], i),
+            )
+            return (
+                "Code preference saved."
+                if updated.rowcount
+                else "Code no longer available."
+            )
         if op == "add":
             return self.add(d.get("code", ""), d.get("mode", "label"))
+        if op == "remove_node":
+            return await self.remove_node(d)
+        if self.removing and op in (
+            "discover",
+            "start",
+            "failed",
+            "recent",
+            "fixture",
+            "rename",
+            "identify",
+        ):
+            return "Wait for removal to finish."
         if op == "rename":
             return await self.core.rename(d.get("keys"), d.get("base"), d.get("start"))
         if op == "join" and d.get("confirm") is True:
@@ -563,7 +728,7 @@ class Queue:
             return await self.discover()
         if op == "stop":
             self.stop = True
-            return "Stopping after the current device."
+            return "Stopping after active attempts finish."
         if op == "identify":
             if not any(
                 b["node"] == i and b["ep"] == d.get("ep") and b["online"]
@@ -589,13 +754,18 @@ class Queue:
             return "Removed from queue only"
         if op == "retry":
             self.sql(
-                "UPDATE jobs SET status='Ready',note='' WHERE id=? AND status IN ('Retry','Check')",
+                "UPDATE jobs SET status='Ready',note='' WHERE id=? AND status IN ('Retry','Check','Removed') AND secret IS NOT NULL",
                 (i,),
             )
             return "Queued for next batch"
         if op == "retry_all":
             self.sql("UPDATE jobs SET status='Ready',note='' WHERE status='Retry'")
             return "Failed entries queued for the next run."
+        if op in ("start", "failed", "recent", "fixture"):
+            self.limit = (
+                2 if self.parallel_supported and d.get("parallel") is True else 1
+            )
+            self.slowdown = False
         if op == "fixture":
             if self.scanning or not self.ready or not self.ble_ok:
                 return "Wait for Bluetooth and Matter Server to be ready."
@@ -711,6 +881,8 @@ def create(path):
             d = await req.json()
             if not isinstance(d, dict) or not isinstance(d.get("id", 0), int):
                 raise TypeError()
+            if d.get("op") == "reveal" and d.get("confirm") is True:
+                return web.json_response(q.reveal(d.get("id")))
             msg = await q.action(d)
             return web.json_response(dict(**q.state(), message=msg))
         except (*TRANSPORT_ERRORS, sqlite3.Error, OverflowError):

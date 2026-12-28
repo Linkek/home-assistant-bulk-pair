@@ -372,6 +372,38 @@
         color: var(--accent);
         font-weight: 650;
       }
+      #codes {
+        max-height: 350px;
+        overflow: auto;
+      }
+      #secretBox {
+        background: var(--card);
+        color: inherit;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 20px;
+        width: min(92vw, 410px);
+      }
+      #secretBox::backdrop {
+        background: #08191cb3;
+      }
+      #number,
+      #payload {
+        display: block;
+        overflow-wrap: anywhere;
+        user-select: all;
+        margin: 14px 0;
+      }
+      #number {
+        font-size: 22px;
+        letter-spacing: 1px;
+      }
+      #payload {
+        font-size: 14px;
+      }
+      #known .danger {
+        font-size: 13px;
+      }
     </style>
   </head>
   <body>
@@ -432,12 +464,41 @@
           </details>
           <details>
             <summary id="knownCount">In Home Assistant</summary>
+            <small
+              >Removing a device disconnects it from this Matter controller.
+              Forgetting a scan only removes its queue entry.</small
+            >
+            <p id="removeResult" role="status"></p>
             <div id="known"></div>
           </details>
           <small
             >One device can send several signals. Match IDs are clues. Devices
             paired elsewhere may be invisible until sharing is enabled.</small
           >
+          <details id="saved">
+            <summary id="scanCount">Scanned codes</summary>
+            <small
+              >Tap Show to see one private code for 30 seconds. Codes are erased
+              after pairing unless you choose to keep one.</small
+            >
+            <div id="codes"></div>
+          </details>
+          <dialog id="secretBox">
+            <div class="head">
+              <h2 id="codeTitle">Setup code</h2>
+              <button id="hideCode">Hide</button>
+            </div>
+            <code id="number"></code><code id="payload"></code>
+            <small
+              >Keep this private. Anyone with the code may be able to pair this
+              device.</small
+            >
+            <label class="choice" id="keepWrap"
+              ><input id="keep" type="checkbox" />Keep encrypted after
+              pairing</label
+            >
+            <small id="keepStatus" role="status"></small>
+          </dialog>
           <a id="jump" href="#queue">Jump to pairing queue</a>
         </section>
         <section>
@@ -486,7 +547,7 @@
           </div>
           <div id="message" aria-live="polite">Photos stay on your phone.</div>
           <small
-            >Codes are encrypted on this server until paired or removed.</small
+            >Codes are encrypted here. Open Scanned codes to review them.</small
           >
           <details id="manual">
             <summary>Paste codes or enter numbers</summary>
@@ -509,6 +570,11 @@
             <h2>Pairing queue</h2>
             <span class="pill" id="count">0 ready</span>
           </div>
+          <label class="choice" id="parallelWrap" hidden
+            ><input type="checkbox" id="parallel" checked />Pair up to two at
+            once</label
+          >
+          <small id="parallelInfo"></small>
           <label class="choice"
             ><input id="fast" type="checkbox" checked />Fast search</label
           >
@@ -540,8 +606,8 @@
             <summary>Which bulbs can I pair?</summary>
             <p>
               Power on unpaired bulbs within Bluetooth range of Home Assistant.
-              Your phone only scans labels. The server pairs them one at a time,
-              even if you close this page.
+              Your phone only scans labels. The server keeps pairing, even if
+              you close this page.
             </p>
             <p>
               For a new KAJPLATS, turn it off and on to reopen its 15-minute
@@ -638,6 +704,98 @@
           $("#manual").open = mode === "share";
           $("#paste textarea").value = "";
         };
+      let revealSeq = 0,
+        hideTimer,
+        shownCode = null;
+      function hideCode() {
+        revealSeq++;
+        clearTimeout(hideTimer);
+        shownCode = null;
+        $("#number").textContent =
+          $("#payload").textContent =
+          $("#keepStatus").textContent =
+            "";
+        $("#secretBox").close();
+      }
+      $("#hideCode").onclick = hideCode;
+      $("#secretBox").oncancel = hideCode;
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) hideCode();
+      });
+      window.addEventListener("pagehide", hideCode);
+      async function revealCode(j) {
+        hideCode();
+        const generation = revealSeq;
+        shownCode = j.id;
+        $("#secretBox").showModal();
+        $("#codeTitle").textContent = "Scan #" + j.id;
+        $("#keepWrap").hidden = true;
+        $("#number").textContent = "Loading…";
+        hideTimer = setTimeout(hideCode, 30000);
+        try {
+          const r = await fetch("./api", {
+            method: "POST",
+            cache: "no-store",
+            headers: { "Content-Type": "application/json", "X-Queue": "1" },
+            body: JSON.stringify({ op: "reveal", id: j.id, confirm: true }),
+          });
+          const data = await r.json();
+          if (generation !== revealSeq) return;
+          if (!r.ok || !data.number) throw Error();
+          $("#number").textContent = data.number;
+          $("#payload").textContent =
+            data.code === data.number ? "" : data.code;
+          $("#keepWrap").hidden = j.mode !== "label";
+          $("#keep").checked = !!j.retain;
+          $("#keep").disabled = false;
+          $("#keep").onchange = async (e) => {
+            const keep = e.target.checked;
+            if (
+              !keep &&
+              ["Paired", "Removed"].includes(j.status) &&
+              !confirm("Erase the saved code permanently?")
+            ) {
+              e.target.checked = true;
+              return;
+            }
+            e.target.disabled = true;
+            const result = await api("retain", { id: j.id, keep });
+            if (generation === revealSeq) {
+              $("#keepStatus").textContent =
+                result || "Check whether the change was saved.";
+              e.target.disabled = false;
+            }
+          };
+        } catch {
+          if (generation === revealSeq)
+            $("#number").textContent = "Code unavailable.";
+        }
+      }
+      let removing = false;
+      async function removeDevice(x, label) {
+        if (
+          removing ||
+          !confirm(
+            "Remove " +
+              label +
+              " (Matter node " +
+              x.node +
+              ") from Home Assistant? Its entities and automations may stop working. If unreachable, the device may need a factory reset to pair again. This cannot be undone.",
+          )
+        )
+          return;
+        removing = true;
+        $("#removeResult").textContent = "Removing node " + x.node + "…";
+        const result = await api("remove_node", {
+          id: x.node,
+          token: x.token,
+          confirm: true,
+        });
+        removing = false;
+        $("#removeResult").textContent =
+          result || "Check Home Assistant before trying again.";
+        await api();
+      }
       $("#fixture").onclick = () =>
         api("fixture", { include_failed: $("#include").checked });
       $("#again").onclick = () => api("failed", { fast: $("#fast").checked });
@@ -780,20 +938,69 @@
             ? active + " online · " + (d.nodes.length - active) + " offline"
             : "status unavailable");
         $("#known").replaceChildren(
-          ...d.nodes.map((x) => {
-            const row = elem("div", "", "row");
-            const label =
-              z.lights?.find((l) => l.node === x.node)?.name || x.name;
-            const line = elem("div", label, "grow");
+          ...[...d.nodes]
+            .sort((a, b) => Number(a.online) - Number(b.online))
+            .map((x) => {
+              const row = elem("div", "", "row");
+              const label =
+                z.lights?.find((l) => l.node === x.node)?.name || x.name;
+              const line = elem("div", label, "grow");
+              line.append(
+                elem(
+                  "small",
+                  [
+                    "Node " + x.node,
+                    x.vendor,
+                    label !== x.name ? x.name : "",
+                    x.version ? "Firmware " + x.version : "",
+                    x.bridge ? "Bridge" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                ),
+              );
+              row.append(
+                line,
+                elem(
+                  "span",
+                  !d.online ? "Unknown" : x.online ? "Online" : "Offline",
+                  "pill" + (d.online && x.online ? "" : " warn"),
+                ),
+              );
+              if (!x.bridge)
+                row.append(
+                  btn(
+                    "Remove device",
+                    () => removeDevice(x, label),
+                    !d.online || d.running || d.scanning || d.removing,
+                    "danger",
+                  ),
+                );
+              return row;
+            }),
+        );
+        if (
+          shownCode !== null &&
+          !d.jobs.some((j) => j.id === shownCode && j.stored)
+        )
+          hideCode();
+        $("#scanCount").textContent =
+          "Scanned codes · " +
+          d.jobs.length +
+          (d.jobs.length === 1 ? " entry" : " entries");
+        $("#codes").replaceChildren(
+          ...d.jobs.map((j) => {
+            const row = elem("div", "", "row"),
+              line = elem("div", "#" + j.id + " · " + j.name, "grow");
             line.append(
               elem(
                 "small",
                 [
-                  "Node " + x.node,
-                  x.vendor,
-                  label !== x.name ? x.name : "",
-                  x.version ? "Firmware " + x.version : "",
-                  x.bridge ? "Bridge" : "",
+                  j.mode === "share" ? "Shared" : j.short ? "Manual" : "QR",
+                  "Match ID " + j.disc,
+                  j.status,
+                  j.node ? "Node " + j.node : "",
+                  j.retain ? "Kept" : "",
                 ]
                   .filter(Boolean)
                   .join(" · "),
@@ -801,15 +1008,21 @@
             );
             row.append(
               line,
-              elem(
-                "span",
-                !d.online ? "Unknown" : x.online ? "Online" : "Offline",
-                "pill" + (d.online && x.online ? "" : " warn"),
-              ),
+              j.stored
+                ? btn("Show", () => revealCode(j))
+                : elem("small", "Code erased"),
             );
             return row;
           }),
         );
+        $("#parallelWrap").hidden = !d.parallel;
+        $("#parallel").disabled = d.running;
+        $("#parallelInfo").textContent =
+          d.slowdown && d.running
+            ? "A connection failed. Continuing one at a time."
+            : d.parallel
+              ? "Experimental for distinct QR labels. Sharing codes and manual entries run alone."
+              : "This server uses one attempt at a time.";
         const eligible = (j) => d.ready || (d.online && j.mode === "share");
         const failed = d.jobs.filter(
           (j) => j.status === "Retry" && eligible(j),
@@ -860,8 +1073,8 @@
         a.disabled = d.stopping || (!d.running && (d.scanning || !n));
         a.textContent = d.running
           ? d.stopping
-            ? "Stopping after this device…"
-            : "Stop after this device"
+            ? "Stopping after active attempts…"
+            : "Stop after active attempts"
           : "Start pairing" + (n ? " (" + n + ")" : "");
         a.onclick = () =>
           api(d.running ? "stop" : "start", {
@@ -949,7 +1162,9 @@
                         "s ago"
                       : "No recent match",
                 !j.node && j.signal != null ? j.signal + " dBm" : "",
-                j.attempts ? j.attempts + " attempts" : "",
+                j.attempts
+                  ? j.attempts + (j.attempts === 1 ? " attempt" : " attempts")
+                  : "",
               ]
                 .filter(Boolean)
                 .join(" · "),
@@ -961,11 +1176,14 @@
             elem("span", j.status, "pill" + (j.note ? " warn" : "")),
           );
           if (!d.running) {
-            if (["Retry", "Check"].includes(j.status))
+            if (
+              ["Retry", "Check"].includes(j.status) ||
+              (j.status === "Removed" && j.stored)
+            )
               r.append(
                 btn("Requeue", () => {
                   if (
-                    j.status !== "Check" ||
+                    j.status === "Retry" ||
                     confirm(
                       "Have you checked that this device still needs pairing?",
                     )
@@ -975,7 +1193,7 @@
               );
             r.append(
               btn(
-                "Remove",
+                "Forget scan",
                 () => {
                   if (
                     confirm(
@@ -1123,6 +1341,8 @@
         await api();
       };
       async function api(op = "state", data = {}) {
+        if (["fixture", "start", "recent", "failed"].includes(op))
+          data.parallel = $("#parallel").checked;
         if (op === "add" && !data.mode) data.mode = mode;
         let id = ++seq;
         try {

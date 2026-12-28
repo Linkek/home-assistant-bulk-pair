@@ -284,6 +284,105 @@ class Suite(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("changed", await core.rename(keys, "Other", 1))
 
+    async def test_parallel(self):
+        with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
+            q = app.Queue(Path(d))
+            stack.callback(q.db.close)
+            q.ready = q.online = q.parallel_supported = True
+            for i in range(5):
+                q.add(label(i + 50))
+            q.add("34970112332", "share")
+            busy = set()
+            widths = []
+
+            async def rpc(cmd=None, **args):
+                if not cmd:
+                    return {
+                        "thread_credentials_set": True,
+                        "ble_proxy_enabled": True,
+                        "schema_version": 15,
+                    }
+                code = args["code"]
+                self.assertNotIn(code, busy)
+                if args["network_only"]:
+                    self.assertFalse(busy)
+                busy.add(code)
+                widths.append(len(busy))
+                await asyncio.sleep(0.02)
+                busy.remove(code)
+                if code == label(50):
+                    raise app.Fault("timeout")
+                return {"node_id": 1 if args["network_only"] else app.decode(code)[1]}
+
+            with patch.object(app, "rpc", rpc):
+                await q.action({"op": "start", "parallel": True})
+                await asyncio.wait_for(q.task, 3)
+            self.assertEqual(widths, [1, 1, 2, 1, 1, 1])
+            self.assertTrue(q.slowdown)
+            self.assertEqual(q.finished, 6)
+            self.assertEqual(
+                [x["status"] for x in q.state()["jobs"]], ["Check"] + ["Paired"] * 5
+            )
+
+    async def test_remove_and_codes(self):
+        with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
+            q = app.Queue(Path(d))
+            stack.callback(q.db.close)
+            q.online = True
+            q.core.fabric = 99
+            q.add(label(3840))
+            self.assertEqual(q.reveal(1)["number"], "34970112332")
+            self.assertNotIn(label(3840), json.dumps(q.state()))
+            await q.action({"op": "retain", "id": 1, "keep": True})
+            nodes = [
+                {
+                    "node_id": 5,
+                    "attributes": {},
+                    "date_commissioned": "today",
+                    "available": False,
+                    "is_bridge": False,
+                }
+            ]
+            q.update_nodes(nodes)
+            req = {"op": "remove_node", "id": 5, "token": q.nodes[0]["token"]}
+            calls = []
+
+            async def rpc(cmd=None, **args):
+                if not cmd:
+                    return {
+                        "compressed_fabric_id": 99,
+                        "thread_credentials_set": True,
+                        "ble_proxy_enabled": True,
+                    }
+                if cmd == "commission_with_code":
+                    return {"node_id": 5}
+                if cmd == "get_nodes":
+                    return nodes
+                self.assertEqual(cmd, "remove_node")
+                calls.append(args)
+                nodes.clear()
+
+            with patch.object(app, "rpc", rpc):
+                q.ready = True
+                await q.action({"op": "start"})
+                await q.task
+                self.assertEqual(q.reveal(1)["code"], label(3840))
+                await q.action(req)
+                req["confirm"] = True
+                nodes[0]["available"] = True
+                await q.action(req)
+                nodes[0]["available"] = False
+                nodes[0]["is_bridge"] = True
+                await q.action({**req, "token": q.node_token(nodes[0])})
+                self.assertFalse(calls)
+                nodes[0]["is_bridge"] = False
+                self.assertIn("Removed node", await q.action(req))
+                self.assertEqual(calls, [{"node_id": 5}])
+                self.assertEqual(q.state()["jobs"][0]["status"], "Removed")
+                await q.action({"op": "retain", "id": 1, "keep": False})
+                self.assertFalse(q.reveal(1))
+                self.assertIn("Saved", q.add(label(3840)))
+
     async def test_mobile(self):
         with tempfile.TemporaryDirectory() as d:
             img = Path(d) / "label.png"
@@ -297,7 +396,15 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                         "schema_version": 15,
                     }
                 if cmd == "get_nodes":
-                    return []
+                    return [
+                        {
+                            "node_id": 12,
+                            "available": False,
+                            "is_bridge": False,
+                            "attributes": {"0/40/3": "Example bulb"},
+                            "date_commissioned": "today",
+                        }
+                    ]
                 return {"node_id": 456}
 
             with patch.object(app, "rpc", rpc):
@@ -334,6 +441,31 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                             )
                         )
                         await page.screenshot(path="mobile.png", full_page=True)
+                        await page.locator("#knownCount").click()
+                        self.assertIn(
+                            "Offline", await page.locator("#known").inner_text()
+                        )
+                        page.once("dialog", lambda dialog: dialog.dismiss())
+                        await page.locator("#known button").click()
+                        self.assertEqual(
+                            await page.locator("#removeResult").text_content(), ""
+                        )
+                        await page.locator("#knownCount").click()
+                        await page.locator("#scanCount").click()
+                        await page.locator("#codes button").first.click()
+                        await (
+                            page.locator("#payload").get_by_text(label(201)).wait_for()
+                        )
+                        self.assertEqual(
+                            await page.locator("#number").inner_text(),
+                            app.decode(label(201), numeric=True),
+                        )
+                        await page.locator("#hideCode").click()
+                        self.assertEqual(
+                            await page.locator("#payload").text_content(), ""
+                        )
+                        await page.locator("#scanCount").click()
+                        self.assertTrue(await page.locator("#parallel").is_checked())
                         await page.evaluate(
                             """async()=>{const r=await fetch("./api",{method:"POST",headers:{"X-Queue":"1","Content-Type":"application/json"},body:"{}"});const d=await r.json();d.jobs[0].seen=1;d.nearby=[{source:"Bluetooth",signal:-50,age:1,vendor:4476,product:36866,disc:201,live:true,jobs:[1]}];d.bluetooth=true;render(d)}"""
                         )
@@ -342,7 +474,7 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                             "Possible match", await page.locator("#nearby").inner_text()
                         )
                         await page.locator("#batch").click()
-                        await page.get_by_text("Node 456").wait_for()
+                        await page.locator("#jobs").get_by_text("Node 456").wait_for()
                         # A real QR image delivered as a synthetic camera stream.
                         import base64
 
@@ -365,7 +497,11 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                             base64.b64encode(img.read_bytes()).decode(),
                         )
                         await page.locator("#camera").click()
-                        await page.get_by_text("Match ID 4095").wait_for()
+                        await (
+                            page.locator("#jobs")
+                            .get_by_text("Match ID 4095")
+                            .wait_for()
+                        )
                         await page.get_by_text("Stop camera").click()
                         self.assertEqual(await page.locator("#jobs .row").count(), 2)
                         await page.get_by_text("Already paired", exact=True).click()

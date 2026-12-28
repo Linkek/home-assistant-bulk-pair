@@ -1,3 +1,9 @@
+# 1.4.0
+
+- Review scans and reveal one setup code for 30 seconds. Optionally keep an encrypted label after pairing.
+- Show offline Matter nodes first and confirm removal separately from forgetting a scan.
+- Try two distinct QR labels at once on compatible servers, with a fallback to one after connection errors.
+
 # 1.3.1
 
 - Watch a fixture for 15 minutes and try each newly detected QR match once.
