@@ -96,6 +96,37 @@
         background: var(--card);
         margin-top: 16px;
       }
+
+      .actions {
+        flex-wrap: wrap;
+      }
+      .actions > * {
+        flex: auto;
+      }
+      #lights .grow {
+        min-width: 80px;
+      }
+      #lights input {
+        width: 24px;
+        height: 24px;
+        margin: 10px;
+        accent-color: var(--accent);
+      }
+      #names {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 84px;
+        gap: 12px;
+        margin: 14px 0;
+      }
+      #names input {
+        margin-top: 5px;
+      }
+      #names button {
+        grid-column: 1/-1;
+      }
+      #renameResult {
+        overflow-wrap: anywhere;
+      }
       .camera {
         position: relative;
         background: radial-gradient(ellipse at center, #1c5255, #0b272e);
@@ -190,7 +221,8 @@
         width: 100%;
         margin-top: 12px;
       }
-      #file {
+      #file,
+      #capture {
         position: absolute;
         opacity: 0;
         width: 1px;
@@ -202,7 +234,8 @@
       .empty {
         padding: 18px 0 4px;
       }
-      input[type="text"] {
+      input[type="text"],
+      #start {
         min-width: 0;
         width: 100%;
         font: inherit;
@@ -375,11 +408,17 @@
               </svg>
               <p>One Matter QR at a time</p>
             </div>
-            <video muted playsinline hidden></video>
+            <video autoplay muted playsinline hidden></video>
             <div class="guide" hidden></div>
           </div>
           <div class="actions">
             <button id="camera" class="primary">Scan codes</button
+            ><label class="pick"
+              >Take photo<input
+                type="file"
+                id="capture"
+                accept="image/*"
+                capture="environment" /></label
             ><label class="pick"
               >Choose photos<input
                 id="file"
@@ -437,15 +476,47 @@
             </p>
           </details>
         </section>
-        <section>
-          <div class="head">
-            <h2>Paired lights</h2>
-            <span id="total" class="pill">0</span>
-          </div>
-          <p>Identify sends a five-second signal to one bulb.</p>
-          <div id="lights"></div>
-        </section>
       </div>
+      <section id="paired">
+        <div class="head">
+          <h2>Paired lights</h2>
+          <span id="total" class="pill">0</span>
+        </div>
+        <p>
+          Tick lights in numbering order. Identify signals a Matter light for
+          five seconds.
+        </p>
+        <div class="head">
+          <small id="selection"></small><button id="all">Select all</button>
+        </div>
+        <div id="lights"></div>
+        <form id="names">
+          <label
+            >Device name<input
+              type="text"
+              placeholder="Kitchen Counter"
+              maxlength="64"
+              id="base"
+              required
+          /></label>
+          <label
+            >Start at<input
+              type="number"
+              min="1"
+              max="9999"
+              value="1"
+              inputmode="numeric"
+              id="start"
+              required
+          /></label>
+          <button class="primary" id="rename" disabled>Rename selected</button>
+        </form>
+        <small
+          >Changes Home Assistant device names only. Entity IDs stay the
+          same.</small
+        >
+        <p role="status" id="renameResult"></p>
+      </section>
     </main>
     <script src="jsQR.js"></script>
     <script>
@@ -636,26 +707,132 @@
           }
           list.append(r);
         }
-        $("#total").textContent = d.bulbs.length;
-        let lights = $("#lights");
-        lights.replaceChildren();
-        for (let b of d.bulbs) {
-          let r = elem("div", "", "row"),
-            desc = elem("div", b.name, "grow");
-          desc.append(
-            elem("small", "Light " + b.node + (b.online ? "" : " · offline")),
-          );
-          r.append(
-            desc,
-            btn(
-              "Identify",
-              () => api("identify", { id: b.node, ep: b.ep }),
-              !b.online,
-            ),
-          );
-          lights.append(r);
+        registry = z.lights || [];
+        bulbs = d.bulbs;
+        if (!saving) {
+          if (selected.some((k) => !registry.some((x) => x.key === k))) {
+            selected = [];
+            $("#renameResult").textContent =
+              "Lights changed. Select again to confirm numbering.";
+          }
+          drawLights();
         }
       }
+      let selected = [],
+        registry = [],
+        bulbs = [],
+        saving = false;
+      function preview() {
+        const base = $("#base").value.trim(),
+          start = $("#start").valueAsNumber;
+        const valid =
+          base && $("#start").validity.valid && Number.isInteger(start);
+        for (const label of document.querySelectorAll("[data-preview]")) {
+          const i = selected.indexOf(label.dataset.preview);
+          label.textContent =
+            i < 0
+              ? ""
+              : valid
+                ? "→ " + base + " " + (start + i)
+                : "Selected #" + (i + 1);
+        }
+        $("#selection").textContent = selected.length + " selected";
+        $("#rename").disabled =
+          saving || !valid || !selected.length || selected.length > 100;
+        $("#rename").textContent = saving
+          ? "Saving…"
+          : selected.length
+            ? "Rename " +
+              selected.length +
+              (selected.length === 1 ? " light" : " lights")
+            : "Rename selected";
+        $("#all").disabled = saving || !registry.length;
+        $("#all").textContent = selected.length
+          ? "Clear selection"
+          : "Select all";
+      }
+      function drawLights() {
+        const lights = $("#lights");
+        lights.replaceChildren();
+        const extra = bulbs
+          .filter((b) => !registry.some((x) => x.node === b.node))
+          .map((b) => ({ ...b, platform: "matter" }));
+        $("#total").textContent = registry.length + extra.length;
+        for (const x of [...registry, ...extra]) {
+          const b = bulbs.find((b) => b.node === x.node);
+          const r = elem("div", "", "row"),
+            desc = elem("div", x.name, "grow");
+          desc.append(
+            elem(
+              "small",
+              x.platform === "zha"
+                ? "Zigbee"
+                : "Matter" +
+                    (b ? " · " + b.node + (b.online ? "" : " · offline") : ""),
+            ),
+          );
+          r.append(desc);
+          if (b)
+            r.append(
+              btn(
+                "Identify",
+                () => api("identify", { id: b.node, ep: b.ep }),
+                !b.online,
+              ),
+            );
+          if (x.key) {
+            const check = document.createElement("input"),
+              hint = elem("small", "");
+            hint.dataset.preview = x.key;
+            desc.append(hint);
+            check.type = "checkbox";
+            check.setAttribute("aria-label", "Select " + x.name);
+            check.checked = selected.includes(x.key);
+            check.disabled = saving;
+            check.onchange = () => {
+              selected = check.checked
+                ? [...selected, x.key]
+                : selected.filter((k) => k !== x.key);
+              $("#renameResult").textContent = "";
+              preview();
+            };
+            r.append(check);
+          } else desc.append(elem("small", "Waiting for Home Assistant"));
+          lights.append(r);
+        }
+        preview();
+      }
+      $("#all").onclick = () => {
+        selected = selected.length ? [] : registry.map((x) => x.key);
+        drawLights();
+      };
+      $("#names").oninput = preview;
+      $("#names").onsubmit = async (e) => {
+        e.preventDefault();
+        if ($("#rename").disabled) return;
+        saving = true;
+        const data = {
+          keys: [...selected],
+          base: $("#base").value.trim(),
+          start: $("#start").valueAsNumber,
+        };
+        $("#base").disabled = $("#start").disabled = true;
+        drawLights();
+        $("#renameResult").textContent = "Checking device names…";
+        const result = await api("rename", data);
+        if (
+          !result ||
+          result.startsWith("Renamed") ||
+          selected.some((k) => !registry.some((x) => x.key === k))
+        )
+          selected = [];
+        saving = false;
+        $("#base").disabled = $("#start").disabled = false;
+        $("#renameResult").textContent =
+          result || "Check device names before retrying.";
+        drawLights();
+        await api();
+      };
       async function api(op = "state", data = {}) {
         if (op === "add" && !data.mode) data.mode = mode;
         let id = ++seq;
@@ -710,8 +887,10 @@
           inversionAttempts: "dontInvert",
         })?.data;
       }
-      async function loop() {
-        if (!v.srcObject) return;
+      let attempt = 0,
+        opening = false;
+      async function loop(id) {
+        if (id !== attempt || !v.srcObject) return;
         try {
           if (v.readyState >= 2 && !busy) {
             let code = read(v, v.videoWidth, v.videoHeight, true);
@@ -725,11 +904,15 @@
               }
             }
           }
+        } catch {
+          if (id === attempt) cameraError("Cannot read video.");
         } finally {
-          if (v.srcObject) setTimeout(loop, 230);
+          if (id === attempt && v.srcObject) setTimeout(() => loop(id), 230);
         }
       }
       function closeCam() {
+        attempt++;
+        opening = false;
         v.srcObject?.getTracks().forEach((x) => x.stop());
         v.srcObject = null;
         v.hidden = $(".guide").hidden = true;
@@ -737,34 +920,76 @@
         $("#camera").textContent = "Scan codes";
         previous = "";
       }
+      function cameraError(reason) {
+        closeCam();
+        msg(reason + " Try Take photo or Choose photos.");
+      }
       $("#camera").onclick = async () => {
-        if (v.srcObject) return closeCam();
+        if (opening || v.srcObject) return closeCam();
+        const policy = document.permissionsPolicy || document.featurePolicy;
+        if (!window.isSecureContext)
+          return cameraError("Live scanning needs HTTPS.");
+        if (policy?.allowsFeature?.("camera") === false)
+          return cameraError(
+            "Camera blocked by this page. Open Home Assistant in your phone browser.",
+          );
+        if (!navigator.mediaDevices?.getUserMedia)
+          return cameraError("Live camera unavailable in this app.");
+        const id = ++attempt;
+        opening = true;
+        $("#camera").textContent = "Cancel";
+        msg("Allow camera access when prompted.");
+        const timeout = setTimeout(() => {
+          if (id === attempt)
+            cameraError("Camera did not start. Check app permissions.");
+        }, 15000);
         try {
-          v.srcObject = await navigator.mediaDevices.getUserMedia({
+          const stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { ideal: "environment" },
               width: { ideal: 1600 },
             },
             audio: false,
           });
+          if (id !== attempt) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          stream.getVideoTracks()[0].onended = () => {
+            if (id === attempt) cameraError("Camera disconnected.");
+          };
+          v.muted = true;
+          v.playsInline = true;
           v.hidden = $(".guide").hidden = false;
           $("#intro").hidden = true;
+          v.srcObject = stream;
           await v.play();
+          while (
+            id === attempt &&
+            (!v.videoWidth || !v.videoHeight || v.readyState < 2)
+          )
+            await new Promise((r) => setTimeout(r, 100));
+          if (id !== attempt) return;
+          opening = false;
           $("#camera").textContent = "Stop camera";
           msg("Hold one QR inside the frame.");
-          loop();
-        } catch {
-          closeCam();
-          msg(
-            "Camera unavailable. Open Home Assistant over HTTPS or choose photos.",
-          );
+          loop(id);
+        } catch (e) {
+          if (id === attempt)
+            cameraError(
+              e.name === "NotAllowedError"
+                ? "Allow Camera for Home Assistant in phone settings."
+                : "Cannot start camera. Close other camera apps.",
+            );
+        } finally {
+          clearTimeout(timeout);
         }
       };
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) closeCam();
       });
       window.onpagehide = closeCam;
-      $("#file").onchange = async (e) => {
+      $("#capture").onchange = $("#file").onchange = async (e) => {
         let photoMode = mode,
           files = [...e.target.files];
         e.target.value = "";
@@ -777,9 +1002,16 @@
           for (let [n, f] of files.entries()) {
             msg("Reading " + (n + 1) + " of " + files.length);
             try {
-              let im = await createImageBitmap(f),
-                code = read(im, im.width, im.height);
-              im.close();
+              const url = URL.createObjectURL(f);
+              let code;
+              try {
+                const im = new Image();
+                im.src = url;
+                await im.decode();
+                code = read(im, im.naturalWidth, im.naturalHeight);
+              } finally {
+                URL.revokeObjectURL(url);
+              }
               let m = code ? await api("add", { code, mode: photoMode }) : "";
               if (m.startsWith("Saved")) saved++;
               else if (m.startsWith("Already")) dupes++;

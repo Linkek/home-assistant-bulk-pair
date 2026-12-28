@@ -20,8 +20,14 @@ Zigbee joining uses [ZHA permit](https://www.home-assistant.io/integrations/zha/
 
 Discovered shows counts for pending Home Assistant integration flows. Open Integrations to review them and complete any required PIN, account or physical confirmation.
 
+## Scan and name lights
+
+Open Bulk Pair over HTTPS and allow camera access. If the preview stays blank, tap **Take photo** or **Choose photos**. A reverse proxy must allow the camera on the Home Assistant origin. A policy of `camera=()` blocks live video.
+
+Scroll to **Paired lights**. Give newly paired devices a few seconds to appear. Use **Identify** on supported Matter lights, then tick the boxes in the order you want. **Select all** uses list order across Matter and ZHA. Enter a name such as Kitchen Counter and check the numbered previews. Choose **Rename** to update up to 100 device names. Entity IDs and custom entity names stay unchanged. If a batch stops partway through, check the saved names before retrying with the next starting number.
+
 ## Privacy and permissions
 
-Only install apps you trust. Home Assistant grants administrator-level access through the [Core API](https://contributors.home-assistant.io/apps/reference/configuration/). Bulk Pair uses it to check services, read the device registry and pending discoveries, and request timed ZHA joining. The app uses Supervisor ingress and the internal Matter Server WebSocket. It has no published host port or direct access to Home Assistant's configuration folder.
+Only install apps you trust. Home Assistant grants administrator-level access through the [Core API](https://contributors.home-assistant.io/apps/reference/configuration/). Bulk Pair uses it to check services, read the device and entity registries, rename selected devices, list pending discoveries and request timed ZHA joining. The app uses Supervisor ingress and the internal Matter Server WebSocket. It has no published host port or direct access to Home Assistant's configuration folder.
 
 Photos and video are processed in the browser. The browser sends decoded codes to your Home Assistant server. The app encrypts pending codes in SQLite, keeps its encryption key in the same private app data directory and deletes the encrypted value on success. A keyed fingerprint stays until removal. Anyone with the whole backup could decrypt pending codes. Protect backups, avoid sharing debug logs or QR labels, and remove failed entries you no longer need. The developer receives no codes or telemetry.

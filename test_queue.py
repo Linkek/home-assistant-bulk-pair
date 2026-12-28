@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -125,6 +126,54 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             finally:
                 q.db.close()
 
+    async def test_registry(self):
+        core = app.Core()
+        core.fabric = 7
+        devices = [
+            {"id": str(n), "name": f"Lamp {n}", "identifiers": []} for n in range(6)
+        ]
+        devices[0]["identifiers"] = [
+            ["matter", "deviceid_0000000000000007-000000000000000A-MatterNodeDevice"]
+        ]
+
+        @asynccontextmanager
+        async def connection():
+            yield None
+
+        async def command(ws, i, cmd, **args):
+            if cmd == "config/device_registry/list":
+                return devices
+            if cmd == "config/entity_registry/list":
+                return [
+                    {
+                        "device_id": d["id"],
+                        "platform": "zha" if n else "matter",
+                        "entity_id": "light.test" if n < 5 else "switch.test",
+                    }
+                    for n, d in enumerate(devices)
+                ]
+            self.assertEqual(cmd, "config/device_registry/update")
+            self.assertEqual(set(args), {"device_id", "name_by_user"})
+            devices[int(args["device_id"])]["name_by_user"] = args["name_by_user"]
+
+        core.command = command
+        core.connection = connection
+        await core.inventory(None, 1)
+        keys = list(core.lights)
+        self.assertEqual(len(keys), 5)
+        self.assertEqual(core.lights[keys[0]][1]["node"], 10)
+        self.assertIn("already", await core.rename(keys, "Lamp", 1))
+        self.assertIn("changed", await core.rename(["invalid"], "Test", 1))
+        self.assertFalse(any("name_by_user" in d for d in devices))
+        self.assertEqual(
+            await core.rename(keys[::-1], "Kitchen Counter", 1), "Renamed 5 of 5."
+        )
+        self.assertEqual(
+            [d["name_by_user"] for d in devices[:5]],
+            [f"Kitchen Counter {n}" for n in range(5, 0, -1)],
+        )
+        self.assertIn("changed", await core.rename(keys, "Other", 1))
+
     async def test_mobile(self):
         with tempfile.TemporaryDirectory() as d:
             img = Path(d) / "label.png"
@@ -218,6 +267,41 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(await page.locator("#join").is_disabled())
                         await page.get_by_text("Discovered", exact=True).click()
                         await page.get_by_text("Found by Home Assistant").wait_for()
+                        await page.locator('[data-tab="matter"]').click()
+                        await page.evaluate(
+                            """()=>{navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException("Denied","NotAllowedError")}}"""
+                        )
+                        await page.locator("#camera").click()
+                        await (
+                            page.locator("#message")
+                            .get_by_text("Try Take photo")
+                            .wait_for()
+                        )
+                        await page.locator("#capture").set_input_files(img)
+                        await (
+                            page.locator("#message")
+                            .get_by_text("1 duplicates")
+                            .wait_for()
+                        )
+                        await page.evaluate(
+                            """()=>{registry=Array.from({length:5},(_,i)=>({key:String(i),name:'Lamp '+i,platform:'zha'}));drawLights()}"""
+                        )
+                        await page.locator("#base").fill("Kitchen Counter")
+                        await page.locator("#all").click()
+                        await page.get_by_text(
+                            "→ Kitchen Counter 5", exact=True
+                        ).wait_for()
+                        await page.locator("#lights input").first.uncheck()
+                        await page.locator("#lights input").first.check()
+                        self.assertEqual(
+                            await page.locator("[data-preview]").first.inner_text(),
+                            "→ Kitchen Counter 5",
+                        )
+                        self.assertTrue(
+                            await page.evaluate(
+                                "document.documentElement.scrollWidth<=innerWidth"
+                            )
+                        )
                         await b.close()
                 finally:
                     await runner.cleanup()

@@ -1,9 +1,11 @@
 """Fixed Home Assistant calls. Never forward a client-supplied service or URL."""
 
 import asyncio
+import hashlib
 import os
 import time
 from collections import Counter
+from contextlib import asynccontextmanager
 
 import aiohttp
 
@@ -12,6 +14,9 @@ class Core:
     def __init__(self):
         self.zha = False
         self.devices = {}
+        self.lights = {}
+        self.fabric = None
+        self.lock = asyncio.Lock()
         self.pending = []
         self.until = 0
         self.baseline = None
@@ -26,6 +31,9 @@ class Core:
         )
         return {
             "ok": self.ok,
+            "lights": [dict(key=k, **row) for k, (_, row) in self.lights.items()]
+            if self.ok
+            else [],
             "zha": self.zha,
             "count": len(self.devices),
             "added": new,
@@ -42,12 +50,13 @@ class Core:
                     raise RuntimeError()
                 return m["result"]
 
-    async def refresh(self):
+    @asynccontextmanager
+    async def connection(self):
         token = os.getenv("SUPERVISOR_TOKEN")
         if not token:
-            return
+            raise RuntimeError()
         async with (
-            asyncio.timeout(12),
+            asyncio.timeout(35),
             aiohttp.ClientSession() as c,
             c.ws_connect("ws://supervisor/core/websocket", max_msg_size=32000000) as ws,
         ):
@@ -56,16 +65,118 @@ class Core:
             await ws.send_json({"type": "auth", "access_token": token})
             if (await ws.receive_json())["type"] != "auth_ok":
                 raise RuntimeError()
+            yield ws
+
+    async def inventory(self, ws, i):
+        devices = await self.command(ws, i, "config/device_registry/list")
+        entities = await self.command(ws, i + 1, "config/entity_registry/list")
+        platforms = {
+            e["device_id"]: e["platform"]
+            for e in entities
+            if e.get("device_id")
+            and e.get("platform") in ("matter", "zha")
+            and e["entity_id"].startswith("light.")
+            and not e.get("disabled_by")
+        }
+        rows = {}
+        for d in devices:
+            uid = d["id"]
+            platform = platforms.get(uid)
+            if not platform or d.get("disabled_by"):
+                continue
+            name = d.get("name_by_user") or d.get("name") or d.get("model") or "Light"
+            key = hashlib.sha256((uid + "\0" + name).encode()).hexdigest()[:32]
+            node = None
+            if platform == "matter" and isinstance(self.fabric, int):
+                for domain, value in d.get("identifiers", []):
+                    prefix = f"deviceid_{self.fabric:016X}-"
+                    if (
+                        domain == "matter"
+                        and value.startswith(prefix)
+                        and value.endswith("-MatterNodeDevice")
+                    ):
+                        try:
+                            node = int(value[len(prefix) :].split("-")[0], 16)
+                        except ValueError:
+                            pass
+            rows[key] = (uid, {"name": name, "platform": platform, "node": node})
+        self.lights = rows
+        return devices
+
+    async def rename(self, keys, base, start):
+        if not (
+            isinstance(keys, list)
+            and 1 <= len(keys) <= 100
+            and all(isinstance(k, str) for k in keys)
+            and len(set(keys)) == len(keys)
+            and isinstance(base, str)
+            and base.isprintable()
+            and 0 < len(base.strip()) <= 64
+            and type(start) is int
+            and 1 <= start <= 9999
+        ):
+            return "Select 1–100 lights and enter a name and starting number."
+        names = [f"{base.strip()} {start + i}" for i in range(len(keys))]
+        try:
+            async with self.lock, self.connection() as ws:
+                devices = await self.inventory(ws, 1)
+                if any(k not in self.lights for k in keys):
+                    return "Lights changed. Review your selection."
+                ids = [self.lights[k][0] for k in keys]
+                occupied = {
+                    (d.get("name_by_user") or d.get("name") or "")
+                    .strip()
+                    .casefold(): d["id"]
+                    for d in devices
+                    if d["id"] not in ids
+                }
+                if any(n.casefold() in occupied for n in names):
+                    return "A device already has one of those names. Choose another name or number."
+                for i, (uid, name) in enumerate(zip(ids, names), 3):
+                    try:
+                        await self.command(
+                            ws,
+                            i,
+                            "config/device_registry/update",
+                            device_id=uid,
+                            name_by_user=name,
+                        )
+                    except RuntimeError:
+                        break
+                current = {
+                    d["id"]: d.get("name_by_user")
+                    for d in await self.inventory(ws, 105)
+                }
+                count = sum(current.get(uid) == name for uid, name in zip(ids, names))
+                if count == len(ids):
+                    return f"Renamed {count} of {len(ids)}."
+                return f"Only {count} of {len(ids)} confirmed. Check the names before retrying."
+        except (
+            aiohttp.ClientError,
+            OSError,
+            RuntimeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ):
+            self.ok = False
+            return "Could not verify changes. Check Home Assistant before retrying."
+
+    async def refresh(self):
+        if not os.getenv("SUPERVISOR_TOKEN"):
+            return
+        async with self.lock, self.connection() as ws:
             services = await self.command(ws, 1, "get_services")
             self.zha = "permit" in services.get("zha", {})
+            devices = await self.inventory(ws, 2)
             if self.zha:
-                devices = await self.command(ws, 2, "config/device_registry/list")
                 self.devices = {
                     d["id"]: d.get("model") or "Zigbee device"
                     for d in devices
                     if any(pair[0] == "zha" for pair in d.get("identifiers", []))
                 }
-            flows = await self.command(ws, 3, "config_entries/flow/progress")
+            flows = await self.command(ws, 4, "config_entries/flow/progress")
             counts = Counter(
                 (f["handler"], f["context"]["source"])
                 for f in flows
@@ -103,7 +214,7 @@ class Core:
             ):
                 self.ok = False
                 self.zha = False
-            await asyncio.sleep(5 if self.until + 25 > time.monotonic() else 35)
+            await asyncio.sleep(5 if self.until + 25 > time.monotonic() else 15)
 
     async def permit(self, seconds):
         if self.busy or (seconds and not self.zha):

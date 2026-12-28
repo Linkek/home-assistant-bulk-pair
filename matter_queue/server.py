@@ -232,6 +232,7 @@ class Queue:
                     else ""
                 )
                 self.ready = not self.why
+                self.core.fabric = info.get("compressed_fabric_id")
                 self.bulbs = lights(await rpc("get_nodes"))
             except TRANSPORT_ERRORS:
                 self.online = False
@@ -325,6 +326,8 @@ class Queue:
         i = d.get("id")
         if op == "add":
             return self.add(d.get("code", ""), d.get("mode", "label"))
+        if op == "rename":
+            return await self.core.rename(d.get("keys"), d.get("base"), d.get("start"))
         if op == "join" and d.get("confirm") is True:
             return await self.core.permit(120)
         if op == "close_join":
@@ -411,7 +414,7 @@ def create(path):
         )
         return res
 
-    app = web.Application(middlewares=[guard], client_max_size=4096)
+    app = web.Application(middlewares=[guard], client_max_size=8192)
 
     async def life(app):
         poll = asyncio.create_task(q.poll())
