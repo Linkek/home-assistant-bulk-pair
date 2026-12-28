@@ -329,6 +329,49 @@
         max-height: 48vh;
         overflow: auto;
       }
+
+      .choice {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        font-weight: 600;
+      }
+      .choice input {
+        width: 20px;
+        height: 20px;
+        accent-color: var(--accent);
+      }
+      #nearby,
+      #older,
+      #known {
+        max-height: 300px;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      #scanStatus {
+        margin: 10px 0;
+        font-weight: 650;
+      }
+      #fixture,
+      #recent,
+      #again,
+      #batch {
+        width: 100%;
+        margin-top: 8px;
+      }
+      #reason {
+        margin-block: 8px;
+      }
+      #queue {
+        scroll-margin-top: 12px;
+      }
+      #jump {
+        padding: 10px 0;
+        display: block;
+        color: var(--accent);
+        font-weight: 650;
+      }
     </style>
   </head>
   <body>
@@ -377,11 +420,25 @@
             <h2>Nearby Matter devices</h2>
             <button id="find">Find devices</button>
           </div>
-          <p id="discovery" role="status">
-            Search for devices in pairing mode. You can scan labels even if
-            nothing appears.
-          </p>
+          <p id="scanStatus"></p>
+          <small id="discovery" role="status"
+            >Bluetooth updates automatically. Find devices also asks Matter
+            Server for pairing signals.</small
+          >
           <div id="nearby"></div>
+          <details id="history">
+            <summary id="oldCount"></summary>
+            <div id="older"></div>
+          </details>
+          <details>
+            <summary id="knownCount">In Home Assistant</summary>
+            <div id="known"></div>
+          </details>
+          <small
+            >One device can send several signals. Match IDs are clues. Devices
+            paired elsewhere may be invisible until sharing is enabled.</small
+          >
+          <a id="jump" href="#queue">Jump to pairing queue</a>
         </section>
         <section>
           <div class="tabs" id="modes">
@@ -447,16 +504,38 @@
             </form>
           </details>
         </section>
-        <section>
+        <section id="queue">
           <div class="head">
             <h2>Pairing queue</h2>
             <span class="pill" id="count">0 ready</span>
           </div>
-          <p id="reason"></p>
+          <label class="choice"
+            ><input id="fast" type="checkbox" checked />Fast search</label
+          >
+          <small
+            >Recent matches get 40 seconds. Other new labels get a 12-second
+            search and one 40-second retry if not found on supported servers.
+            Turn off for a single longer search.</small
+          >
+          <label class="choice" id="includeWrap" hidden
+            ><input id="include" type="checkbox" checked />Include failed
+            entries</label
+          >
+          <div id="fixtureBox">
+            <button id="fixture" disabled>Watch fixture · 15 min</button>
+            <small id="fixtureHelp"
+              >For KAJPLATS, start watching, then switch the fixture off and
+              back on once. Leave it on. Six cycles erase pairings. Only new
+              Bluetooth signals matching saved QR labels are tried, once
+              each.</small
+            >
+          </div>
+          <p id="reason" role="status"></p>
           <progress id="meter" hidden></progress>
+          <button class="primary" id="batch" disabled>Start pairing</button>
+          <button id="recent" hidden>Pair recent matches</button
+          ><button hidden id="again">Retry failed only</button>
           <div id="jobs"></div>
-          <button hidden id="again">Requeue failed entries</button
-          ><button class="primary" id="batch" disabled>Start pairing</button>
           <details>
             <summary>Which bulbs can I pair?</summary>
             <p>
@@ -559,7 +638,17 @@
           $("#manual").open = mode === "share";
           $("#paste textarea").value = "";
         };
-      $("#again").onclick = () => api("retry_all");
+      $("#fixture").onclick = () =>
+        api("fixture", { include_failed: $("#include").checked });
+      $("#again").onclick = () => api("failed", { fast: $("#fast").checked });
+      $("#include").onchange = () => {
+        last = "";
+        api();
+      };
+      $("#jump").onclick = (e) => {
+        e.preventDefault();
+        $("#queue").scrollIntoView();
+      };
       $("#join").onclick = async () => {
         if (
           confirm(
@@ -619,36 +708,153 @@
             ),
           );
         $("#find").disabled = searching || d.running || d.scanning || !d.online;
-        $("#nearby").replaceChildren(
-          ...d.nearby.map((x) =>
+        const live = d.nearby.filter((x) => x.live),
+          older = d.nearby.filter((x) => !x.live);
+        $("#scanStatus").textContent =
+          live.length +
+          " recent signals · " +
+          (d.bluetooth === null
+            ? "Checking Bluetooth"
+            : d.bluetooth
+              ? "Bluetooth listening"
+              : "Bluetooth unavailable");
+        function signal(x) {
+          const row = elem("div", "", "row");
+          const name =
+            x.vendor === 4476
+              ? x.product === 36866
+                ? "KAJPLATS GU10"
+                : "IKEA"
+              : "Matter";
+          const line = elem("div", name + " · ID " + x.disc, "grow");
+          const age =
+            x.age < 60 ? x.age + "s ago" : Math.floor(x.age / 60) + "m ago";
+          line.append(
             elem(
-              "div",
-              (x.vendor === 4476 ? "IKEA" : "Matter") +
-                " · " +
-                (x.product || "Unknown model") +
-                " · Match ID " +
-                x.disc,
-              "row",
+              "small",
+              [x.source, x.signal != null ? x.signal + " dBm" : "", age]
+                .filter(Boolean)
+                .join(" · "),
             ),
-          ),
+          );
+          const state =
+            ["Pairing closed", "Basic pairing", "Sharing window"][x.mode] ||
+            "Setup signal";
+          line.append(
+            elem(
+              "small",
+              [
+                state,
+                x.vendor ? "Vendor " + x.vendor : "",
+                x.product ? "Product " + x.product : "",
+              ]
+                .filter(Boolean)
+                .join(" · "),
+            ),
+          );
+          if (x.jobs.length)
+            line.append(
+              elem(
+                "small",
+                "Possible match · " + x.jobs.map((n) => "#" + n).join(", "),
+              ),
+            );
+          row.append(
+            line,
+            elem(
+              "span",
+              x.live ? "Recent" : "Earlier",
+              "pill" + (x.live ? "" : " warn"),
+            ),
+          );
+          return row;
+        }
+        $("#nearby").replaceChildren(...live.map(signal));
+        $("#history").hidden = !older.length;
+        $("#oldCount").textContent = "Earlier or closed · " + older.length;
+        $("#older").replaceChildren(...older.map(signal));
+        const active = d.nodes.filter((x) => x.online).length;
+        $("#knownCount").textContent =
+          "In Home Assistant · " +
+          (d.online
+            ? active + " online · " + (d.nodes.length - active) + " offline"
+            : "status unavailable");
+        $("#known").replaceChildren(
+          ...d.nodes.map((x) => {
+            const row = elem("div", "", "row");
+            const label =
+              z.lights?.find((l) => l.node === x.node)?.name || x.name;
+            const line = elem("div", label, "grow");
+            line.append(
+              elem(
+                "small",
+                [
+                  "Node " + x.node,
+                  x.vendor,
+                  label !== x.name ? x.name : "",
+                  x.version ? "Firmware " + x.version : "",
+                  x.bridge ? "Bridge" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              ),
+            );
+            row.append(
+              line,
+              elem(
+                "span",
+                !d.online ? "Unknown" : x.online ? "Online" : "Offline",
+                "pill" + (d.online && x.online ? "" : " warn"),
+              ),
+            );
+            return row;
+          }),
         );
-        $("#again").hidden =
-          d.running || !d.jobs.some((j) => j.status === "Retry");
-        let n = d.jobs.filter(
-            (j) =>
-              j.status === "Ready" &&
-              (d.ready || (d.online && j.mode === "share")),
-          ).length,
+        const eligible = (j) => d.ready || (d.online && j.mode === "share");
+        const failed = d.jobs.filter(
+          (j) => j.status === "Retry" && eligible(j),
+        ).length;
+        const review = d.jobs.filter((j) => j.status === "Check").length;
+        $("#again").hidden = $("#includeWrap").hidden = d.running || !failed;
+        $("#again").disabled = d.scanning;
+        $("#again").textContent = "Retry failed only (" + failed + ")";
+        $("#fast").disabled = d.running;
+        let n =
+            d.jobs.filter((j) => j.status === "Ready" && eligible(j)).length +
+            ($("#include").checked ? failed : 0),
           done = d.jobs.filter((j) => j.status === "Paired").length;
+        $("#jump").textContent = d.running
+          ? d.phase + " · View progress"
+          : "Pairing queue · " +
+            n +
+            " ready" +
+            (review ? " · " + review + " to check" : "");
         $("#health").textContent = d.ready
           ? "Server ready"
           : d.online
             ? "Sharing ready"
             : "Matter offline";
         $("#health").className = "pill" + (d.ready ? "" : " warn");
-        $("#reason").textContent =
-          d.why ||
-          (d.running ? "Keep bulbs powered. You can close this page." : "");
+        $("#reason").textContent = d.running
+          ? d.phase +
+            " · " +
+            d.elapsed +
+            "s · " +
+            d.finished +
+            "/" +
+            d.planned +
+            " attempts complete. You can close this page."
+          : [
+              d.why,
+              review
+                ? review +
+                  " need review. Check Home Assistant before retrying individually."
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+        $("#meter").max = d.planned || 1;
+        $("#meter").value = d.finished;
         $("#count").textContent = n + " ready · " + done + " paired";
         let a = $("#batch");
         a.disabled = d.stopping || (!d.running && (d.scanning || !n));
@@ -657,7 +863,53 @@
             ? "Stopping after this device…"
             : "Stop after this device"
           : "Start pairing" + (n ? " (" + n + ")" : "");
-        a.onclick = () => api(d.running ? "stop" : "start");
+        a.onclick = () =>
+          api(d.running ? "stop" : "start", {
+            fast: $("#fast").checked,
+            include_failed: $("#include").checked,
+          });
+        const matched = d.jobs.filter(
+          (j) =>
+            eligible(j) &&
+            !j.short &&
+            j.seen != null &&
+            (j.status === "Ready" ||
+              (j.status === "Retry" && $("#include").checked)),
+        ).length;
+        $("#recent").hidden = d.running || !n;
+        $("#recent").disabled = d.scanning || !matched;
+        $("#recent").textContent = "Pair recent QR matches (" + matched + ")";
+        $("#recent").onclick = () =>
+          api("recent", {
+            fast: $("#fast").checked,
+            include_failed: $("#include").checked,
+          });
+        const count = d.jobs.filter(
+          (j) =>
+            !j.short &&
+            j.mode === "label" &&
+            (j.status === "Ready" ||
+              (j.status === "Retry" && $("#include").checked)),
+        ).length;
+        $("#fixture").disabled =
+          !count || !d.ready || !d.bluetooth || d.scanning || d.running;
+        $("#fixture").textContent = d.watching
+          ? "Watching · " +
+            Math.floor(d.remaining / 60) +
+            ":" +
+            String(d.remaining % 60).padStart(2, "0") +
+            " left"
+          : "Watch fixture · 15 min (" + count + ")";
+        if (d.watching) {
+          $("#reason").textContent =
+            d.phase +
+            " · " +
+            d.finished +
+            " of " +
+            d.planned +
+            " tried. You can close this page.";
+          if (!d.stopping) a.textContent = "Stop watching";
+        }
         $("#meter").hidden = !d.running;
         let list = $("#jobs");
         list.replaceChildren();
@@ -676,7 +928,31 @@
                 : (j.mode === "share" ? "Shared · " : "") +
                     "Match ID " +
                     j.disc +
-                    (d.nearby.some((x) => x.disc === j.disc) ? " · Seen" : ""),
+                    (j.short ? " · Short ID" : ""),
+            ),
+            elem(
+              "small",
+              [
+                j.node
+                  ? j.connected == null
+                    ? "Check status"
+                    : j.connected
+                      ? "Online"
+                      : "Offline"
+                  : j.seen != null
+                    ? "Possible match · " + j.seen + "s ago"
+                    : j.last_seen != null
+                      ? "Earlier match · " +
+                        Math.floor(j.last_seen / 60) +
+                        "m " +
+                        (j.last_seen % 60) +
+                        "s ago"
+                      : "No recent match",
+                !j.node && j.signal != null ? j.signal + " dBm" : "",
+                j.attempts ? j.attempts + " attempts" : "",
+              ]
+                .filter(Boolean)
+                .join(" · "),
             ),
             elem("small", j.note),
           );
@@ -685,8 +961,18 @@
             elem("span", j.status, "pill" + (j.note ? " warn" : "")),
           );
           if (!d.running) {
-            if (j.note)
-              r.append(btn("Retry", () => api("retry", { id: j.id })));
+            if (["Retry", "Check"].includes(j.status))
+              r.append(
+                btn("Requeue", () => {
+                  if (
+                    j.status !== "Check" ||
+                    confirm(
+                      "Have you checked that this device still needs pairing?",
+                    )
+                  )
+                    api("retry", { id: j.id });
+                }),
+              );
             r.append(
               btn(
                 "Remove",
@@ -707,9 +993,12 @@
           }
           list.append(r);
         }
+        let lightsChanged =
+          JSON.stringify([registry, bulbs]) !==
+          JSON.stringify([z.lights || [], d.bulbs]);
         registry = z.lights || [];
         bulbs = d.bulbs;
-        if (!saving) {
+        if (!saving && (lightsChanged || !$("#selection").textContent)) {
           if (selected.some((k) => !registry.some((x) => x.key === k))) {
             selected = [];
             $("#renameResult").textContent =

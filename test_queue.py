@@ -1,7 +1,9 @@
+import asyncio
 import json
 import tempfile
+import time
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +12,7 @@ from aiohttp import web
 from playwright.async_api import async_playwright
 
 from matter_queue import server as app
+from matter_queue.core import matter_signals
 
 
 def label(disc):
@@ -126,6 +129,113 @@ class Suite(unittest.IsolatedAsyncioTestCase):
             finally:
                 q.db.close()
 
+    async def test_fast(self):
+        with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
+            q = app.Queue(Path(d))
+            stack.callback(q.db.close)
+            q.ready = q.online = True
+            a, b, c = label(100), label(101), label(102)
+            for x in (a, b, c):
+                q.add(x)
+            q.sql("UPDATE jobs SET status='Retry' WHERE id=2")
+            raw = {
+                "service_data": {
+                    "0000fff6-0000-1000-8000-00805f9b34fb": "0065007c11029000"
+                },
+                "rssi": -54,
+                "time": time.time(),
+                "address": "private",
+            }
+            q.ble = matter_signals([raw, {}, dict(raw, time=time.time() - 1000)])
+            self.assertEqual(len(q.ble), 1)
+            self.assertEqual(q.state()["nearby"][0]["jobs"], [2])
+            self.assertNotIn("private", json.dumps(q.state()))
+            calls = []
+
+            async def rpc(cmd=None, **args):
+                if not cmd:
+                    return {
+                        "thread_credentials_set": True,
+                        "ble_proxy_enabled": True,
+                        "schema_version": 15,
+                    }
+                calls.append((args["code"], args["discovery_timeout_s"]))
+                if args["code"] == a:
+                    raise app.Fault("not-discovered")
+                if args["code"] == c:
+                    raise app.Fault("timeout")
+                return {"node_id": 1}
+
+            with patch.object(app, "rpc", rpc):
+                await q.action({"op": "recent", "fast": True, "include_failed": True})
+                await q.task
+                self.assertEqual(calls, [(b, 40)])
+                self.assertIn("Already paired", q.add(b))
+                await q.action({"op": "start", "fast": True})
+                await q.task
+                self.assertEqual(calls, [(b, 40), (a, 12), (c, 12), (a, 40)])
+                self.assertEqual(
+                    [j["status"] for j in q.state()["jobs"]],
+                    ["Retry", "Paired", "Check"],
+                )
+                await q.action({"op": "failed"})
+                await q.task
+                self.assertEqual(calls[4:], [(a, 40)])
+                q.ble[0]["seen"] -= 30
+                self.assertFalse(q.state()["nearby"][0]["live"])
+                self.assertEqual(
+                    await q.action({"op": "recent", "include_failed": True}),
+                    "No recent QR matches",
+                )
+
+    async def test_fixture(self):
+        with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
+            q = app.Queue(Path(d))
+            stack.callback(q.db.close)
+            q.ready = q.ble_ok = True
+            q.add(label(101))
+            q.sql("UPDATE jobs SET status='Retry'")
+            q.add(label(78))
+            q.sql("UPDATE jobs SET status='Check' WHERE id=2")
+            q.ble = [
+                {
+                    "seen": time.monotonic() - 4,
+                    "disc": 101,
+                    "vendor": 4476,
+                    "product": 36866,
+                    "source": "Bluetooth",
+                    "signal": -50,
+                }
+            ]
+            calls = []
+
+            async def rpc(cmd=None, **args):
+                if not cmd:
+                    return {
+                        "thread_credentials_set": True,
+                        "ble_proxy_enabled": True,
+                        "schema_version": 15,
+                    }
+                calls.append(args["code"])
+                raise app.Fault("not-discovered")
+
+            with patch.object(app, "rpc", rpc):
+                await q.action({"op": "fixture", "include_failed": True})
+                await asyncio.sleep(0)
+                self.assertEqual(calls, [])
+                self.assertTrue(q.state()["watching"])
+                q.ble[0]["seen"] = time.monotonic()
+                await asyncio.wait_for(q.task, 3)
+                self.assertEqual(calls, [label(101)])
+                self.assertFalse(q.state()["watching"])
+                self.assertEqual(
+                    [j["status"] for j in q.state()["jobs"]], ["Retry", "Check"]
+                )
+                await q.action({"op": "fixture", "include_failed": True})
+                await q.action({"op": "stop"})
+                await q.task
+                self.assertEqual(calls, [label(101)])
+
     async def test_registry(self):
         core = app.Core()
         core.fabric = 7
@@ -224,6 +334,13 @@ class Suite(unittest.IsolatedAsyncioTestCase):
                             )
                         )
                         await page.screenshot(path="mobile.png", full_page=True)
+                        await page.evaluate(
+                            """async()=>{const r=await fetch("./api",{method:"POST",headers:{"X-Queue":"1","Content-Type":"application/json"},body:"{}"});const d=await r.json();d.jobs[0].seen=1;d.nearby=[{source:"Bluetooth",signal:-50,age:1,vendor:4476,product:36866,disc:201,live:true,jobs:[1]}];d.bluetooth=true;render(d)}"""
+                        )
+                        self.assertTrue(await page.locator("#recent").is_enabled())
+                        self.assertIn(
+                            "Possible match", await page.locator("#nearby").inner_text()
+                        )
                         await page.locator("#batch").click()
                         await page.get_by_text("Node 456").wait_for()
                         # A real QR image delivered as a synthetic camera stream.

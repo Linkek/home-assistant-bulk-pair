@@ -28,6 +28,10 @@ The app requires Home Assistant Core API access, which carries administrator pri
 | Zigbee using ZHA | Select **Zigbee**, confirm a two-minute join window and put your devices in pairing mode. Close the window early when finished. |
 | Bluetooth, network or USB discovery | **Discovered** lists pending setups by integration. Complete the required steps in Home Assistant. |
 
+**Watch fixture** waits up to 15 minutes for fresh Bluetooth signals matching queued QR labels. For unpaired KAJPLATS bulbs on a shared switch, start watching and switch off and on once. Six cycles reset the bulbs. See the [fixture guide](matter_queue/DOCS.md).
+
+**Pair recent QR matches** skips labels without a recent matching signal. **Fast search** gives missing devices a second chance after the first pass when Matter Server reports a discovery miss. Use **Retry failed only** to leave new entries untouched. Expand **In Home Assistant** to check registered Matter nodes.
+
 The queue gives priority to time-limited sharing codes, then recent discovery matches. **Identify** helps locate dimmable Matter lights after pairing. A failed entry can be retried without rescanning. There is no Google account import or automatic factory reset.
 
 <img src="docs/mobile.png" width="320" alt="Bulk Pair on a phone with one synthetic example label ready to pair">

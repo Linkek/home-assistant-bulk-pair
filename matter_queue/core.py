@@ -67,6 +67,13 @@ class Core:
                 raise RuntimeError()
             yield ws
 
+    async def advertisements(self):
+        """Use HA's initial snapshot only. Discard addresses and unrelated packets."""
+        async with asyncio.timeout(5), self.connection() as ws:
+            await self.command(ws, 1, "bluetooth/subscribe_advertisements")
+            event = (await ws.receive_json())["event"]
+            return matter_signals(event["add"])
+
     async def inventory(self, ws, i):
         devices = await self.command(ws, i, "config/device_registry/list")
         entities = await self.command(ws, i + 1, "config/entity_registry/list")
@@ -255,3 +262,29 @@ class Core:
             return "Could not confirm join state. Check ZHA in Home Assistant."
         finally:
             self.busy = False
+
+
+def matter_signals(items):
+    result = []
+    for item in items:
+        try:
+            raw = item["service_data"].get("0000fff6-0000-1000-8000-00805f9b34fb")
+            if not raw or len(raw) < 16 or raw[:2] != "00":
+                continue
+            data = bytes.fromhex(raw[:16])
+            age = max(0, time.time() - float(item["time"]))
+            if age > 900 or len(data) != 8:
+                continue
+            result.append(
+                {
+                    "disc": int.from_bytes(data[1:3], "little") & 4095,
+                    "vendor": int.from_bytes(data[3:5], "little"),
+                    "product": int.from_bytes(data[5:7], "little"),
+                    "source": "Bluetooth",
+                    "signal": int(item["rssi"]),
+                    "seen": time.monotonic() - age,
+                }
+            )
+        except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
+            continue
+    return result

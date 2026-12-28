@@ -1,3 +1,10 @@
+# 1.3.1
+
+- Watch a fixture for 15 minutes and try each newly detected QR match once.
+- Show Bluetooth setup signals, signal age, possible queue matches and registered Matter nodes.
+- Prioritize fresh signals and add a faster first search with one longer pass for discovery misses.
+- Run recent QR matches or failures separately. Show attempts and keep uncertain results out of bulk retries.
+
 # 1.2.0
 
 - Scan with a live preview or take a photo when camera access is blocked.
