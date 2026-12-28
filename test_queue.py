@@ -44,11 +44,11 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
             async def rpc(cmd=None, **args):
                 if not cmd:
-                    return dict(
-                        thread_credentials_set=True,
-                        ble_proxy_enabled=True,
-                        schema_version=15,
-                    )
+                    return {
+                        "thread_credentials_set": True,
+                        "ble_proxy_enabled": True,
+                        "schema_version": 15,
+                    }
                 calls.append(args["code"])
                 if len(calls) == 1:
                     raise app.Fault()
@@ -86,11 +86,11 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
                 async def rpc(cmd=None, **args):
                     if not cmd:
-                        return dict(
-                            thread_credentials_set=True,
-                            ble_proxy_enabled=True,
-                            schema_version=15,
-                        )
+                        return {
+                            "thread_credentials_set": True,
+                            "ble_proxy_enabled": True,
+                            "schema_version": 15,
+                        }
                     if cmd == "discover":
                         return [
                             {
@@ -132,11 +132,11 @@ class Suite(unittest.IsolatedAsyncioTestCase):
 
             async def rpc(cmd=None, **args):
                 if not cmd:
-                    return dict(
-                        thread_credentials_set=True,
-                        ble_proxy_enabled=True,
-                        schema_version=15,
-                    )
+                    return {
+                        "thread_credentials_set": True,
+                        "ble_proxy_enabled": True,
+                        "schema_version": 15,
+                    }
                 if cmd == "get_nodes":
                     return []
                 return {"node_id": 456}

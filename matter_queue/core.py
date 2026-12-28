@@ -24,14 +24,14 @@ class Core:
             if self.baseline is None
             else [v for k, v in self.devices.items() if k not in self.baseline]
         )
-        return dict(
-            ok=self.ok,
-            zha=self.zha,
-            count=len(self.devices),
-            added=new,
-            seconds=max(0, int(self.until - time.monotonic())),
-            pending=self.pending,
-        )
+        return {
+            "ok": self.ok,
+            "zha": self.zha,
+            "count": len(self.devices),
+            "added": new,
+            "seconds": max(0, int(self.until - time.monotonic())),
+            "pending": self.pending,
+        }
 
     async def command(self, ws, i, command, **args):
         await ws.send_json(dict(id=i, type=command, **args))
@@ -46,52 +46,61 @@ class Core:
         token = os.getenv("SUPERVISOR_TOKEN")
         if not token:
             return
-        async with asyncio.timeout(12), aiohttp.ClientSession() as c:
-            async with c.ws_connect(
-                "ws://supervisor/core/websocket", max_msg_size=32000000
-            ) as ws:
-                if (await ws.receive_json())["type"] != "auth_required":
-                    raise RuntimeError()
-                await ws.send_json({"type": "auth", "access_token": token})
-                if (await ws.receive_json())["type"] != "auth_ok":
-                    raise RuntimeError()
-                services = await self.command(ws, 1, "get_services")
-                self.zha = "permit" in services.get("zha", {})
-                if self.zha:
-                    devices = await self.command(ws, 2, "config/device_registry/list")
-                    self.devices = {
-                        d["id"]: d.get("model") or "Zigbee device"
-                        for d in devices
-                        if any(pair[0] == "zha" for pair in d.get("identifiers", []))
-                    }
-                flows = await self.command(ws, 3, "config_entries/flow/progress")
-                counts = Counter(
-                    (f["handler"], f["context"]["source"])
-                    for f in flows
-                    if f["context"]["source"]
-                    in (
-                        "bluetooth",
-                        "zeroconf",
-                        "dhcp",
-                        "ssdp",
-                        "discovery",
-                        "mqtt",
-                        "homekit",
-                        "usb",
-                    )
-                    and isinstance(f["handler"], str)
+        async with (
+            asyncio.timeout(12),
+            aiohttp.ClientSession() as c,
+            c.ws_connect("ws://supervisor/core/websocket", max_msg_size=32000000) as ws,
+        ):
+            if (await ws.receive_json())["type"] != "auth_required":
+                raise RuntimeError()
+            await ws.send_json({"type": "auth", "access_token": token})
+            if (await ws.receive_json())["type"] != "auth_ok":
+                raise RuntimeError()
+            services = await self.command(ws, 1, "get_services")
+            self.zha = "permit" in services.get("zha", {})
+            if self.zha:
+                devices = await self.command(ws, 2, "config/device_registry/list")
+                self.devices = {
+                    d["id"]: d.get("model") or "Zigbee device"
+                    for d in devices
+                    if any(pair[0] == "zha" for pair in d.get("identifiers", []))
+                }
+            flows = await self.command(ws, 3, "config_entries/flow/progress")
+            counts = Counter(
+                (f["handler"], f["context"]["source"])
+                for f in flows
+                if f["context"]["source"]
+                in (
+                    "bluetooth",
+                    "zeroconf",
+                    "dhcp",
+                    "ssdp",
+                    "discovery",
+                    "mqtt",
+                    "homekit",
+                    "usb",
                 )
-                self.pending = [
-                    dict(integration=k[0], source=k[1], count=v)
-                    for k, v in counts.items()
-                ]
-                self.ok = True
+                and isinstance(f["handler"], str)
+            )
+            self.pending = [
+                {"integration": k[0], "source": k[1], "count": v}
+                for k, v in counts.items()
+            ]
+            self.ok = True
 
     async def monitor(self):
         while True:
             try:
                 await self.refresh()
-            except Exception:
+            except (
+                aiohttp.ClientError,
+                OSError,
+                RuntimeError,
+                KeyError,
+                TypeError,
+                ValueError,
+                AttributeError,
+            ):
                 self.ok = False
                 self.zha = False
             await asyncio.sleep(5 if self.until + 25 > time.monotonic() else 35)
@@ -101,17 +110,20 @@ class Core:
             return "ZHA is not ready."
         self.busy = True
         try:
-            async with asyncio.timeout(15), aiohttp.ClientSession() as c:
-                async with c.post(
+            async with (
+                asyncio.timeout(15),
+                aiohttp.ClientSession() as c,
+                c.post(
                     "http://supervisor/core/api/services/zha/permit",
                     json={"duration": seconds},
                     headers={
                         "Authorization": "Bearer " + os.environ["SUPERVISOR_TOKEN"]
                     },
                     allow_redirects=False,
-                ) as response:
-                    if response.status != 200:
-                        raise RuntimeError()
+                ) as response,
+            ):
+                if response.status != 200:
+                    raise RuntimeError()
             if seconds:
                 self.baseline = set(self.devices)
             self.until = time.monotonic() + seconds
@@ -120,7 +132,15 @@ class Core:
                 if seconds
                 else "Zigbee joining closed."
             )
-        except Exception:
+        except (
+            aiohttp.ClientError,
+            OSError,
+            RuntimeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ):
             return "Could not confirm join state. Check ZHA in Home Assistant."
         finally:
             self.busy = False

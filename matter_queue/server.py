@@ -12,8 +12,8 @@ else:
     from core import Core
 from pathlib import Path
 
-from aiohttp import ClientSession, web
-from cryptography.fernet import Fernet
+from aiohttp import ClientError, ClientSession, web
+from cryptography.fernet import Fernet, InvalidToken
 
 URL = "ws://172.30.32.1:5580/ws"
 BASE = Path(__file__).parent
@@ -80,26 +80,39 @@ class Fault(Exception):
     pass
 
 
+TRANSPORT_ERRORS = (
+    Fault,
+    ClientError,
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    RuntimeError,
+    AttributeError,
+    InvalidToken,
+)
+
+
 async def rpc(cmd=None, **args):
     async with (
         asyncio.timeout(
             240 if cmd == "commission_with_code" else 35 if cmd == "discover" else 12
         ),
         ClientSession() as c,
+        c.ws_connect(URL, max_msg_size=32000000) as ws,
     ):
-        async with c.ws_connect(URL, max_msg_size=32000000) as ws:
-            info = await ws.receive_json()
-            if not cmd:
-                return info
-            mid = secrets.token_hex(8)
-            await ws.send_json(dict(command=cmd, message_id=mid, args=args))
-            while True:
-                m = await ws.receive_json()
-                if m.get("message_id") != mid:
-                    continue
-                if "result" not in m:
-                    raise Fault()
-                return m["result"]
+        info = await ws.receive_json()
+        if not cmd:
+            return info
+        mid = secrets.token_hex(8)
+        await ws.send_json({"command": cmd, "message_id": mid, "args": args})
+        while True:
+            m = await ws.receive_json()
+            if m.get("message_id") != mid:
+                continue
+            if "result" not in m:
+                raise Fault()
+            return m["result"]
 
 
 def lights(nodes):
@@ -115,12 +128,12 @@ def lights(nodes):
                     and any(a.startswith(ep + "/8/") for a in attrs)
                 ):
                     result.append(
-                        dict(
-                            node=n["node_id"],
-                            ep=int(ep),
-                            name=attrs.get("0/40/3") or "Light",
-                            online=n["available"],
-                        )
+                        {
+                            "node": n["node_id"],
+                            "ep": int(ep),
+                            "name": attrs.get("0/40/3") or "Light",
+                            "online": n["available"],
+                        }
                     )
     return result
 
@@ -159,23 +172,23 @@ class Queue:
         return bool(self.task and not self.task.done())
 
     def state(self):
-        return dict(
-            core=self.core.state(),
-            nearby=self.nearby if self.fresh > time.monotonic() else [],
-            scanning=self.scanning,
-            online=self.online,
-            running=self.running(),
-            stopping=self.stop and self.running(),
-            ready=self.ready,
-            why=self.why,
-            bulbs=self.bulbs,
-            jobs=[
+        return {
+            "core": self.core.state(),
+            "nearby": self.nearby if self.fresh > time.monotonic() else [],
+            "scanning": self.scanning,
+            "online": self.online,
+            "running": self.running(),
+            "stopping": self.stop and self.running(),
+            "ready": self.ready,
+            "why": self.why,
+            "bulbs": self.bulbs,
+            "jobs": [
                 dict(r)
                 for r in self.sql(
                     "SELECT id,name,disc,status,note,node,mode FROM jobs ORDER BY id"
                 )
             ],
-        )
+        }
 
     def add(self, code, mode="label"):
         try:
@@ -220,7 +233,7 @@ class Queue:
                 )
                 self.ready = not self.why
                 self.bulbs = lights(await rpc("get_nodes"))
-            except Exception:
+            except TRANSPORT_ERRORS:
                 self.online = False
                 self.ready = False
                 self.why = "Waiting for Matter Server"
@@ -230,17 +243,17 @@ class Queue:
         try:
             rows = await rpc("discover")
             self.nearby = [
-                dict(
-                    disc=r.get("long_discriminator"),
-                    vendor=r.get("vendor_id"),
-                    product=r.get("product_id"),
-                )
+                {
+                    "disc": r.get("long_discriminator"),
+                    "vendor": r.get("vendor_id"),
+                    "product": r.get("product_id"),
+                }
                 for r in rows
                 if isinstance(r.get("long_discriminator"), int)
             ]
             self.fresh = time.monotonic() + 90
             return f"Found {len(self.nearby)} Matter devices advertising setup."
-        except Exception:
+        except TRANSPORT_ERRORS:
             return "Discovery did not complete. You can still add codes."
         finally:
             self.scanning = False
@@ -290,7 +303,7 @@ class Queue:
                         i,
                     ),
                 )
-            except Exception:
+            except TRANSPORT_ERRORS:
                 self.sql(
                     "UPDATE jobs SET status='Check',note=? WHERE id=?",
                     (
@@ -338,7 +351,7 @@ class Queue:
                     payload={"identifyTime": 5},
                 )
                 return f"Identify sent to light {i}"
-            except Exception:
+            except TRANSPORT_ERRORS:
                 return "Identify failed. Check whether the bulb has power."
         if self.running():
             return "Wait for the current batch to finish."
@@ -426,10 +439,10 @@ def create(path):
         try:
             d = await req.json()
             if not isinstance(d, dict) or not isinstance(d.get("id", 0), int):
-                raise ValueError()
+                raise TypeError()
             msg = await q.action(d)
             return web.json_response(dict(**q.state(), message=msg))
-        except Exception:
+        except (*TRANSPORT_ERRORS, sqlite3.Error, OverflowError):
             return web.json_response(
                 {"error": "Could not save this action. Check the queue."}, status=400
             )
