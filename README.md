@@ -2,7 +2,7 @@
 
 Scan a stack of Matter labels on your phone, turn on the bulbs, then start a single queue. Home Assistant works through it even after you close the page. For Zigbee, open a short joining window and put several devices into pairing mode.
 
-[**Add this repository to Home Assistant**](https://my.home-assistant.io/redirect/supervisor_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FLinkek%2Fhome-assistant-bulk-pair)
+[**Add this repository to Home Assistant**](https://my.home-assistant.io/redirect/supervisor_store/?repository_url=https%3A%2F%2Fgithub.com%2FLinkek%2Fhome-assistant-bulk-pair)
 
 ## Install
 
